@@ -16,7 +16,7 @@ npm run example
 npm test
 ```
 
-[离线示例](examples/generate.mjs) 会打印发往 Messages 的请求和转换后的结果。它用固定响应代替网络请求，不需要 API 密钥。项目尚未发布到 npm。
+[离线示例](examples/generate.mjs) 模拟调用兼容 Messages 协议的网关，打印请求和转换后的结果。它用固定响应代替网络请求，不需要 API 密钥。项目尚未发布到 npm。
 
 ## 调用模型
 
@@ -44,7 +44,7 @@ if (result.finishReason === "length") {
 console.log(result.text)
 ```
 
-| `protocol` | 接口 | 密钥 |
+| `protocol` | 默认接口 | 默认服务的密钥 |
 | --- | --- | --- |
 | `chat` | OpenAI Chat Completions | OpenAI API Key |
 | `responses` | OpenAI Responses | OpenAI API Key |
@@ -53,6 +53,21 @@ console.log(result.text)
 选用支持对应接口的模型。密钥只保存在服务端。`signal` 可省略，也可以传入自己的取消信号。
 
 `finishReason` 为 `stop` 表示生成正常结束，为 `length` 表示达到输出上限，此时可能只有部分文本，甚至还没有正文。应用可据此决定是否重试或拆分任务。请求失败、拒答或遇到不支持的响应时，`generate()` 会抛出错误。
+
+## 接入兼容服务
+
+`protocol` 决定请求头、请求体和响应的解析方式，`endpoint` 决定请求发到哪里。省略 `endpoint` 时使用上表中的官方服务。第三方服务如果兼容 Chat Completions 的字段和 Bearer 鉴权，只需把上例的 `config` 换成下面这份配置。
+
+```js
+const config = {
+  protocol: "chat",
+  endpoint: "https://gateway.example.com/compat/v1/chat/completions",
+  model: process.env.GATEWAY_MODEL,
+  apiKey: process.env.GATEWAY_API_KEY
+}
+```
+
+把示例地址换成服务商提供的完整 HTTPS 地址，包含路径和必要的查询参数。App+AI 不会追加路径。请求会携带密钥，请把地址和对应的密钥一起保存在可信的服务端配置中，避免直接使用用户传入的地址。本机调试也支持 HTTP，限 `localhost`、`127.0.0.1` 和 `[::1]`。
 
 ## 开发
 

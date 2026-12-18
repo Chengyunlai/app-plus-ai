@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createServer } from "node:http"
 import { test } from "node:test"
 import { generate } from "app-plus-ai"
 
@@ -46,6 +47,17 @@ const cases = [
 ]
 
 for (const { protocol, url, headers, body, reply } of cases) {
+  test(protocol + " / 自定义地址复用原协议", async () => {
+    const endpoint = "https://gateway.example.com/compat/inference?version=1&region=cn"
+    const result = await generate(request, { ...config, protocol, endpoint }, async (target, init) => {
+      assert.equal(target, endpoint)
+      assert.deepEqual(init.headers, { "Content-Type": "application/json", ...headers })
+      assert.deepEqual(JSON.parse(init.body), body)
+      return Response.json(reply("5", "length"))
+    })
+    assert.deepEqual(result, { text: "5", finishReason: "length" })
+  })
+
   for (const [finishReason, text] of [["stop", "56"], ["length", "5"]]) {
     test(protocol + " / " + finishReason, async () => {
       const signal = new AbortController().signal
@@ -102,4 +114,37 @@ test("无效配置或输出上限在发送前报错", async () => {
   await assert.rejects(generate(request, { ...config, apiKey: "" }, send), /密钥/)
   await assert.rejects(generate(request, { ...config, protocol: "constructor" }, send), /协议/)
   await assert.rejects(generate({ ...request, maxOutputTokens: 0 }, config, send), /正整数/)
+})
+
+test("无效地址不会发送请求或回退到官方地址", async () => {
+  const send = () => assert.fail("不应发送请求")
+  for (const endpoint of [
+    "", null, "/relative", "ftp://example.com", "http://example.com",
+    "https://", "https://user:pass@example.com", "https://example.com/#path"
+  ]) {
+    await assert.rejects(generate(request, { ...config, endpoint }, send), /endpoint/)
+  }
+})
+
+test("本地兼容服务通过 fetch 收到完整路径和原协议的请求", async t => {
+  let received
+  const server = createServer(async (req, res) => {
+    let body = ""
+    for await (const chunk of req) body += chunk
+    received = { method: req.method, path: req.url, auth: req.headers.authorization, body }
+    res.end(JSON.stringify(cases[0].reply("56", "stop")))
+  })
+  await new Promise((resolve, reject) => {
+    server.once("error", reject)
+    server.listen(0, "127.0.0.1", resolve)
+  })
+  t.after(() => server.close())
+  const path = "/tenant/a/chat?version=2"
+  const endpoint = `http://127.0.0.1:${server.address().port}${path}`
+  const result = await generate(request, { ...config, endpoint })
+  assert.deepEqual(result, { text: "56", finishReason: "stop" })
+  assert.equal(received.method, "POST")
+  assert.equal(received.path, path)
+  assert.equal(received.auth, "Bearer demo")
+  assert.deepEqual(JSON.parse(received.body), cases[0].body)
 })

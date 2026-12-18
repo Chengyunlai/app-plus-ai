@@ -6,7 +6,12 @@ const request = {
   maxOutputTokens: 128
 }
 
-const config = { protocol: "messages", model: "demo-model", apiKey: "demo" }
+const config = {
+  protocol: "messages",
+  endpoint: "https://gateway.example.com/compat/v1/messages",
+  model: "demo-model",
+  apiKey: "demo"
+}
 
 // 只替换网络收发。请求体和结果都经过真实的适配器。
 const result = await generate(request, config, async (url, init) => {

@@ -1,11 +1,18 @@
+/** 一次单轮文本生成请求，与具体模型协议无关。 */
 export type ModelRequest = {
+  /** 告诉模型如何回答，例如“只返回计算结果”。 */
   instruction: string
+  /** 用户本次提交的问题或待处理的文本。 */
   question: string
+  /** 本次生成允许使用的最大 token 数，必须是正整数。 */
   maxOutputTokens: number
 }
 
+/** 从模型响应中提取的文本和结束原因。 */
 export type ModelResult = {
+  /** 模型已生成的文本。达到输出上限时，文本可能不完整，也可能为空。 */
   text: string
+  /** `stop` 表示正常结束，`length` 表示达到输出上限。解析结构化数据前应先检查此值。 */
   finishReason: "stop" | "length"
 }
 
@@ -134,12 +141,20 @@ const defaultEndpoints: Record<keyof typeof adapters, string> = {
   messages: "https://api.anthropic.com/v1/messages"
 }
 
+/** 服务端调用模型所需的协议、连接信息和取消信号。 */
 export type ModelConfig = {
-  /** 完整请求地址，省略时使用对应协议的官方地址。仅从可信服务端配置读取。 */
+  /**
+   * 包含路径的完整请求地址。省略时使用对应协议的官方地址。
+   * 只使用可信地址，远程服务须使用 HTTPS。本机调试可用 HTTP。
+   */
   endpoint?: string
+  /** 选择请求和响应格式。`chat`、`responses` 和 `messages` 分别对应 Chat Completions、Responses 和 Messages。 */
   protocol: keyof typeof adapters
+  /** 服务商提供的模型 ID，需支持所选协议。 */
   model: string
+  /** 发往目标服务的 API 密钥，只在服务端配置。 */
   apiKey: string
+  /** 用于取消请求或设置超时。省略时由底层发送函数控制请求时限。 */
   signal?: AbortSignal
 }
 
@@ -157,6 +172,30 @@ function resolveEndpoint({ protocol, endpoint }: ModelConfig) {
 
 type Send = (url: string, init: RequestInit) => Promise<Response>
 
+/**
+ * 向模型发送一次非流式文本请求，返回回答和结束原因。
+ *
+ * @param input - 回答要求、用户问题和输出上限。
+ * @param config - 模型协议、请求地址和鉴权等服务端配置。
+ * @param send - 发送 HTTP 请求的函数，默认使用 `fetch`。测试时可传入返回固定响应的函数。
+ * @returns 生成结果。达到输出上限时仍会返回结果，`finishReason` 为 `length`。
+ * @throws 配置或输出上限无效、请求失败、模型拒答或响应格式不受支持时抛出错误。
+ *
+ * @example
+ * ```ts
+ * import { generate, type ModelConfig } from "app-plus-ai"
+ *
+ * async function calculate(config: ModelConfig) {
+ *   const result = await generate({
+ *     instruction: "只返回计算结果。",
+ *     question: "12 × 13 等于多少？",
+ *     maxOutputTokens: 128
+ *   }, config)
+ *   if (result.finishReason === "length") throw new Error("计算结果可能不完整")
+ *   return result.text
+ * }
+ * ```
+ */
 export async function generate(
   input: ModelRequest, config: ModelConfig, send: Send = fetch
 ): Promise<ModelResult> {

@@ -1,2 +1,2 @@
-export { generate } from "./model.js"
-export type { ModelConfig, ModelRequest, ModelResult } from "./model.js"
+export { generate } from "./generate.js"
+export type { ModelConfig, ModelRequest, ModelResult } from "./types.js"

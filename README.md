@@ -16,7 +16,7 @@ npm run example
 npm test
 ```
 
-[离线示例](examples/generate.mjs) 复用第一轮的问题和回答，打印两轮 Messages 请求和转换结果。它用固定响应代替网络请求，不需要 API 密钥。项目尚未发布到 npm。
+[离线示例](examples/generate.mjs) 复用第一轮的问题和回答，打印两轮 Messages 请求和转换结果。[上下文示例](examples/context.mjs) 对比只取最近一轮和选取相关问答时发出的内容。两个示例都使用固定响应，无需 API 密钥。项目尚未发布到 npm。
 
 ## 调用模型
 
@@ -80,6 +80,28 @@ if (result.finishReason === "stop") {
 
 `ModelMessage` 的角色为 `user` 或 `assistant`，正文至少包含一个非空白字符。`ModelContext` 可带统一指令，例如 `{ instruction: "只返回计算结果。", messages: [input] }`。最后一条消息必须来自用户。App+AI 按传入顺序发送消息，不修改原数组，也不会自动保存历史。
 
+也可以把原始问题和回答一起保存为一轮问答（`ConversationTurn`）。用 `composeContext` 选择这次要发送的内容，结果可以直接传给 `model.generate`。
+
+```ts
+import { composeContext, type ConversationTurn } from "app-plus-ai"
+
+const pencils: ConversationTurn = {
+  input: { role: "user", content: "12 捆铅笔，每捆 13 支，一共多少支？" },
+  result: { text: "156 支。", finishReason: "stop" }
+}
+
+const context = composeContext({
+  instruction: "列出算式。",
+  history: [pencils],
+  references: ["每盒装 8 支铅笔。"],
+  input: { role: "user", content: "再加 4 支，能装满几盒？" }
+})
+```
+
+- `history` 按时间先后排列。应用先按会话和当前任务选取历史。`maxTurns` 再从中取最近几轮完整问答，省略时全部保留，设为 0 时只去掉历史。轮数不等于 token 数。
+- `references` 只附在当前用户问题前，原消息保持不变。应用负责筛选有权使用的资料。发送后若要保留这轮问答，可保存原始 `input` 和 `result`。
+- 选中的问答必须包含用户问题和正常结束的非空回答。若 `finishReason` 为 `length`，请先处理截断或明确排除该轮。`composeContext` 不会自动挑选相关对话、保存历史或计算上下文窗口。
+
 复用相同的指令和历史，在末尾追加新消息，有助于保持提示词前缀稳定。缓存能否命中还取决于模型、长度和服务商设置。当前版本不设置缓存断点，也不统计命中。参见 [OpenAI 提示缓存](https://developers.openai.com/api/docs/guides/prompt-caching) 和 [Anthropic 提示缓存](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)。
 
 ## 设置输出上限
@@ -135,7 +157,7 @@ const config = {
 
 ## 开发
 
-[公开接口](src/index.ts) · [请求与结果类型](src/types.ts) · [输入与上下文](src/input.ts) · [模型初始化与生成](src/generate.ts) · [地址配置](src/endpoint.ts) · [协议适配器](src/adapters) · [测试](test/model.test.mjs)
+[公开接口](src/index.ts) · [请求与结果类型](src/types.ts) · [组合上下文](src/context.ts) · [输入校验](src/input.ts) · [模型初始化与生成](src/generate.ts) · [地址配置](src/endpoint.ts) · [协议适配器](src/adapters) · [测试](test/model.test.mjs)
 
 ## 许可证
 

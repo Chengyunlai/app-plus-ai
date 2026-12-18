@@ -49,16 +49,16 @@ console.log(result.text)
 
 创建实例时会校验配置、选择协议适配器并确定请求地址。调用 `model.generate(input, options)` 时才发送请求。切换服务、模型或密钥时，用新配置创建另一个实例。
 
-业务函数可以接收一个 `Model`，由调用方决定具体使用哪个模型。
+业务函数只需接收一个能生成文本的 `Model`。调用方可以先用 `model.maxOutputTokens(1024)` 设置翻译的输出上限，把返回的新实例传给 `translate`。
 
 ```ts
 import type { Model } from "app-plus-ai"
 
-function translate(model: Model, text: string, budget: number) {
+function translate(model: Model, text: string) {
   return model.generate({
     instruction: "翻译成中文。",
     messages: [{ role: "user", content: text }]
-  }, { maxOutputTokens: budget })
+  })
 }
 ```
 
@@ -71,8 +71,7 @@ if (result.finishReason === "stop") {
   const history = [input, { role: "assistant", content: result.text }]
   const followUp = { role: "user", content: "再加 4 呢？" }
   const context = { messages: [...history, followUp] }
-  const next = await model.generate(context, {
-    maxOutputTokens: 256,
+  const next = await model.maxOutputTokens(256).generate(context, {
     signal: AbortSignal.timeout(30_000)
   })
   console.log(next.text, next.finishReason)
@@ -83,9 +82,20 @@ if (result.finishReason === "stop") {
 
 复用相同的指令和历史，在末尾追加新消息，有助于保持提示词前缀稳定。缓存能否命中还取决于模型、长度和服务商设置。当前版本不设置缓存断点，也不统计命中。参见 [OpenAI 提示缓存](https://developers.openai.com/api/docs/guides/prompt-caching) 和 [Anthropic 提示缓存](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)。
 
-## 每次调用的输出预算
+## 设置输出上限
 
-`GenerateOptions` 只影响本次调用。`maxOutputTokens` 是本轮允许生成的最大 token 数。Chat Completions 和 Responses 可以省略，由服务决定。Messages 需要显式设置。部分模型的推理 token 也会占用预算。
+`createModel` 返回 `ConfigurableModel`。调用 `maxOutputTokens(n)` 得到一个新的模型实例，默认每次最多生成 n 个 token。原实例的设置保持不变。只调用 `maxOutputTokens` 不会发送请求。
+
+```js
+const shortAnswer = model.maxOutputTokens(64)
+await shortAnswer.generate(input)                        // 64
+await shortAnswer.maxOutputTokens(128).generate(input)   // 128
+await shortAnswer.generate(input)                        // 仍为 64
+```
+
+也可以用 `generate(input, { maxOutputTokens: 128 })` 覆盖单次请求的上限。`signal` 始终只对当前请求生效。
+
+如果实例和本次调用都没指定上限，Chat Completions 和 Responses 由服务决定，Messages 会在发送前报错。部分模型的推理 token 也会占用预算。
 
 按所选服务、模型和调用方式查阅官方限制，把允许范围与模型配置保存在一起。比如 [GPT-4.1 mini](https://developers.openai.com/api/docs/models/gpt-4.1-mini) 的最大输出为 32,768 个 token。以下示例给这次调用分配 256 个 token。
 
@@ -95,14 +105,14 @@ const mini = createModel({
   model: "gpt-4.1-mini",
   outputTokenLimits: { max: 32768 }
 })
-const reply = await mini.generate(input, { maxOutputTokens: 256 })
+const reply = await mini.maxOutputTokens(256).generate(input)
 ```
 
-`outputTokenLimits` 支持可选的 `min`。显式预算超出配置范围会在发送前报错。未配置范围时只检查正的安全整数。切换模型时一并更新范围。App+AI 不会自动查询服务商限制、计算剩余上下文窗口或裁剪历史。
+`outputTokenLimits` 支持可选的 `min`。调用 `maxOutputTokens(n)` 时立即检查范围。单次覆盖的值会在发请求前检查。未配置范围时只检查正的安全整数。切换模型时一并更新范围。App+AI 不会自动查询服务商限制、计算剩余上下文窗口或裁剪历史。
 
 接口参数见 [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)、[Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) 和 [Messages](https://platform.claude.com/docs/en/api/messages/create)。
 
-旧版 `generate(input, config, send?)` 仍可用，支持原先的 `{ instruction, question, maxOutputTokens }`。若两处都提供预算，数值必须一致。迁移时将 `maxOutputTokens` 和 `signal` 从旧配置移到 `model.generate` 的第二个参数，将自定义的 `send` 传给 `createModel(config, send)`。
+旧版 `generate(input, config, send?)` 仍可用，支持原先的 `{ instruction, question, maxOutputTokens }`。旧版输入里的预算会覆盖实例默认值。如果同时在输入和生成参数里指定预算，数值必须一致。迁移时将 `maxOutputTokens` 和 `signal` 从旧配置移到 `model.generate` 的第二个参数，将自定义的 `send` 传给 `createModel(config, send)`。
 
 选用支持对应接口的模型。密钥只保存在服务端。`signal` 可省略，也可以为每次调用单独传入取消信号。
 

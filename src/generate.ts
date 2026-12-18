@@ -1,4 +1,4 @@
-import type { GenerateOptions, Model, ModelConfig, ModelInput, ModelResult } from "./types.js"
+import type { ConfigurableModel, GenerateOptions, ModelConfig, ModelInput, ModelResult } from "./types.js"
 import { prepareInput } from "./input.js"
 import { resolveEndpoint } from "./endpoint.js"
 import { chat } from "./adapters/chat-completions.js"
@@ -40,15 +40,7 @@ function readLimits(limits: ModelConfig["outputTokenLimits"]) {
   return { min, max: limits.max }
 }
 
-function validateBudget(
-  budget: number | undefined,
-  protocol: ModelConfig["protocol"],
-  limits?: { min: number; max: number }
-) {
-  if (budget === undefined) {
-    if (protocol === "messages") throw new Error("Messages 需要配置 maxOutputTokens")
-    return
-  }
+function validateBudget(budget: number, limits?: { min: number; max: number }) {
   if (!Number.isSafeInteger(budget) || budget <= 0)
     throw new Error("maxOutputTokens 必须是正整数")
   if (limits && (budget < limits.min || budget > limits.max))
@@ -69,25 +61,42 @@ function validateBudget(
  *
  * async function calculate(apiKey: string, modelId: string) {
  *   const model = createModel({ protocol: "chat", model: modelId, apiKey })
- *   const result = await model.generate({ role: "user", content: "12 × 13 等于多少？" })
+ *   const result = await model.maxOutputTokens(64).generate({ role: "user", content: "12 × 13 等于多少？" })
  *   if (result.finishReason === "length") throw new Error("计算结果可能不完整")
  *   return result.text
  * }
  * ```
  */
-export function createModel(config: Omit<ModelConfig, keyof GenerateOptions>, send: Send = fetch): Model {
+export function createModel(config: Omit<ModelConfig, keyof GenerateOptions>, send: Send = fetch): ConfigurableModel {
   validateConfig(config)
   if ("maxOutputTokens" in config || "signal" in config)
-    throw new Error("maxOutputTokens 和 signal 请传给 model.generate 的第二个参数")
+    throw new Error("请用 model.maxOutputTokens 设置输出上限，或把 maxOutputTokens 和 signal 传给 model.generate")
 
   const { protocol, model, apiKey } = config
   const adapter = adapters[protocol]
   const endpoint = resolveEndpoint(config)
   const limits = readLimits(config.outputTokenLimits)
 
-  async function generate(input: ModelInput, options: GenerateOptions = {}): Promise<ModelResult> {
-    const { context, maxOutputTokens } = prepareInput(input, options.maxOutputTokens)
-    validateBudget(maxOutputTokens, protocol, limits)
+  // 每个实例只保存自己的默认值，多次派生也直接调用同一个生成函数。
+  function instance(defaultBudget?: number): ConfigurableModel {
+    return {
+      maxOutputTokens(tokens) {
+        validateBudget(tokens, limits)
+        return instance(tokens)
+      },
+      generate: (input, options) => generate(input, options, defaultBudget)
+    }
+  }
+
+  async function generate(
+    input: ModelInput,
+    options: GenerateOptions = {},
+    defaultBudget?: number
+  ): Promise<ModelResult> {
+    const { context, maxOutputTokens = defaultBudget } = prepareInput(input, options.maxOutputTokens)
+    if (maxOutputTokens !== undefined) validateBudget(maxOutputTokens, limits)
+    else if (protocol === "messages") throw new Error("Messages 需要配置 maxOutputTokens")
+
     const body = adapter.encode(context, model, maxOutputTokens)
     const response = await send(endpoint, {
       method: "POST",
@@ -108,7 +117,7 @@ export function createModel(config: Omit<ModelConfig, keyof GenerateOptions>, se
     return result
   }
 
-  return { generate }
+  return instance()
 }
 
 /**

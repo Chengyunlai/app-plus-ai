@@ -1,4 +1,4 @@
-import type { ModelConfig, ModelInput, ModelResult } from "./types.js"
+import type { GenerateOptions, Model, ModelConfig, ModelInput, ModelResult } from "./types.js"
 import { prepareInput } from "./input.js"
 import { resolveEndpoint } from "./endpoint.js"
 import { chat } from "./adapters/chat-completions.js"
@@ -30,53 +30,102 @@ async function readResponse(response: Response): Promise<unknown> {
   }
 }
 
+function readLimits(limits: ModelConfig["outputTokenLimits"]) {
+  if (limits === undefined) return
+  const min = limits?.min === undefined ? 1 : limits.min
+  if (!Number.isSafeInteger(min) || min < 1)
+    throw new Error("outputTokenLimits.min 必须是正整数")
+  if (!Number.isSafeInteger(limits?.max) || limits.max < min)
+    throw new Error("outputTokenLimits.max 必须是大于或等于 min 的正整数")
+  return { min, max: limits.max }
+}
+
+function validateBudget(
+  budget: number | undefined,
+  protocol: ModelConfig["protocol"],
+  limits?: { min: number; max: number }
+) {
+  if (budget === undefined) {
+    if (protocol === "messages") throw new Error("Messages 需要配置 maxOutputTokens")
+    return
+  }
+  if (!Number.isSafeInteger(budget) || budget <= 0)
+    throw new Error("maxOutputTokens 必须是正整数")
+  if (limits && (budget < limits.min || budget > limits.max))
+    throw new Error(`maxOutputTokens 必须在 ${limits.min} 到 ${limits.max} 之间`)
+}
+
 /**
- * 向模型发送一次非流式文本请求，返回回答和结束原因。
+ * 创建可复用的模型实例。创建时校验配置，调用 generate 时才发送请求。
  *
- * @param input - 一条用户消息，或包含指令、历史消息和本轮问题的上下文。
- * @param config - 模型连接信息和本轮输出预算。
- * @param send - 发送 HTTP 请求的函数，默认使用 `fetch`。测试时可传入返回固定响应的函数。
- * @returns 生成结果。达到输出上限时仍会返回结果，`finishReason` 为 `length`。
- * @throws 输入或配置无效、请求失败、模型拒答或响应格式不受支持时抛出错误。
+ * @param config - 模型名、协议、密钥、可选的服务地址和输出限制。
+ * @param send - 发送 HTTP 请求的函数，默认使用 fetch。测试时可传入返回固定响应的函数。
+ * @returns 使用当前配置的模型实例。后续修改原配置不会影响已创建的实例。
+ * @throws 模型配置无效或把单次生成参数放进模型配置时抛出错误。
  *
  * @example
  * ```ts
- * import { generate, type ModelConfig } from "app-plus-ai"
+ * import { createModel } from "app-plus-ai"
  *
- * async function calculate(config: ModelConfig) {
- *   const input = { role: "user", content: "12 × 13 等于多少？" } as const
- *   const result = await generate({ instruction: "只返回计算结果。", messages: [input] }, config)
+ * async function calculate(apiKey: string, modelId: string) {
+ *   const model = createModel({ protocol: "chat", model: modelId, apiKey })
+ *   const result = await model.generate({ role: "user", content: "12 × 13 等于多少？" })
  *   if (result.finishReason === "length") throw new Error("计算结果可能不完整")
  *   return result.text
  * }
  * ```
+ */
+export function createModel(config: Omit<ModelConfig, keyof GenerateOptions>, send: Send = fetch): Model {
+  validateConfig(config)
+  if ("maxOutputTokens" in config || "signal" in config)
+    throw new Error("maxOutputTokens 和 signal 请传给 model.generate 的第二个参数")
+
+  const { protocol, model, apiKey } = config
+  const adapter = adapters[protocol]
+  const endpoint = resolveEndpoint(config)
+  const limits = readLimits(config.outputTokenLimits)
+
+  async function generate(input: ModelInput, options: GenerateOptions = {}): Promise<ModelResult> {
+    const { context, maxOutputTokens } = prepareInput(input, options.maxOutputTokens)
+    validateBudget(maxOutputTokens, protocol, limits)
+    const body = adapter.encode(context, model, maxOutputTokens)
+    const response = await send(endpoint, {
+      method: "POST",
+      // 避免把携带密钥的请求转发到其他地址。
+      redirect: "error",
+      signal: options.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...adapter.headers(apiKey)
+      },
+      body: JSON.stringify(body)
+    })
+
+    const reply = await readResponse(response)
+    const result = adapter.decode(reply)
+    if (result.finishReason === "stop" && !result.text)
+      throw new Error(protocol + " 响应没有文本")
+    return result
+  }
+
+  return { generate }
+}
+
+/**
+ * 使用一份配置发送一次请求。需要复用同一模型时可改用 createModel。
+ *
+ * @param input - 单条消息、完整上下文或旧版单轮请求。
+ * @param config - 模型配置和本次生成参数。
+ * @param send - 发送 HTTP 请求的函数，默认使用 fetch。
+ * @returns 回答和结束原因，与 model.generate 一致。
+ * @throws 配置或输入无效、请求失败、模型拒答或响应格式不受支持时抛出错误。
  */
 export async function generate(
   input: ModelInput,
   config: ModelConfig,
   send: Send = fetch
 ): Promise<ModelResult> {
-  validateConfig(config)
-  const { context, maxOutputTokens } = prepareInput(input, config)
-
-  const adapter = adapters[config.protocol]
-  const endpoint = resolveEndpoint(config)
-  const body = adapter.encode(context, config.model, maxOutputTokens)
-  const response = await send(endpoint, {
-    method: "POST",
-    // 避免把携带密钥的请求转发到其他地址。
-    redirect: "error",
-    signal: config.signal,
-    headers: {
-      "Content-Type": "application/json",
-      ...adapter.headers(config.apiKey)
-    },
-    body: JSON.stringify(body)
-  })
-
-  const reply = await readResponse(response)
-  const result = adapter.decode(reply)
-  if (result.finishReason === "stop" && !result.text)
-    throw new Error(config.protocol + " 响应没有文本")
-  return result
+  const { maxOutputTokens, signal, ...settings } = config
+  const model = createModel(settings, send)
+  return model.generate(input, { maxOutputTokens, signal })
 }

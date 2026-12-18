@@ -20,8 +20,9 @@ async function send(url, init) {
 }
 
 const model = createModel(config, send)
+const shortAnswer = model.maxOutputTokens(64)
 const input = { role: "user", content: "12 × 13 等于多少？" }
-const first = await model.generate(input, { maxOutputTokens: 64 })
+const first = await shortAnswer.generate(input)
 console.log(first)
 if (first.finishReason === "length") throw new Error("第一轮回答可能不完整")
 
@@ -32,5 +33,5 @@ const context = {
     { role: "user", content: "再加 4 呢？" }
   ]
 }
-const second = await model.generate(context, { maxOutputTokens: 128 })
+const second = await shortAnswer.maxOutputTokens(128).generate(context)
 console.log(second)

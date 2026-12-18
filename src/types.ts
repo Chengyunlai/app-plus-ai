@@ -17,7 +17,7 @@ export type ModelContext = {
 /** 单条用户消息、包含历史的上下文，或原有的单轮请求。 */
 export type ModelInput = ModelMessage | ModelContext | ModelRequest
 
-/** 兼容早期的单轮调用。新代码可用 ModelMessage 或 ModelContext，把预算放在 GenerateOptions。 */
+/** 兼容早期的单轮调用。新代码可用 ModelMessage 或 ModelContext，通过模型实例或 GenerateOptions 指定预算。 */
 export type ModelRequest = {
   /** 告诉模型如何回答，可留空。例如“只返回计算结果”。 */
   instruction: string
@@ -69,7 +69,7 @@ export type ModelConfig = {
 
 /** 仅对当前请求生效的生成参数。 */
 export type GenerateOptions = {
-  /** 本轮允许生成的最大 token 数，必须是正的安全整数。Messages 必填，其他协议省略时由服务决定。 */
+  /** 覆盖本轮的输出上限，单位为 token。省略时沿用实例的默认值。 */
   maxOutputTokens?: number
   /** 取消本次请求或设置超时。省略时由底层发送函数控制请求时限。 */
   signal?: AbortSignal
@@ -81,9 +81,27 @@ export interface Model {
    * 发送一次非流式文本请求。
    *
    * @param input - 一条用户消息，或包含指令、历史消息和本轮问题的上下文。
-   * @param options - 本轮的输出预算和取消信号。使用 Messages 时需要指定输出预算。
+   * @param options - 本轮的输出预算和取消信号。Messages 需要在实例或请求中指定预算。
    * @returns 回答和结束原因。达到输出上限时 finishReason 为 length，正文可能不完整。
    * @throws 输入或预算无效、请求失败、模型拒答或响应格式不受支持时抛出错误。
    */
   generate(input: ModelInput, options?: GenerateOptions): Promise<ModelResult>
+}
+
+/** createModel 返回的模型，可以为不同任务分别设置默认输出上限。 */
+export interface ConfigurableModel extends Model {
+  /**
+   * 返回使用指定输出上限的新实例。原实例不变，调用此方法不会发送请求。
+   *
+   * @param tokens - 每次生成允许使用的最大 token 数，必须是正的安全整数。
+   * @returns 复用原模型连接配置的新实例。单次调用指定的预算优先于实例默认值。
+   * @throws 数值无效或超出 outputTokenLimits 时立即抛出错误。
+   *
+   * @example
+   * ```ts
+   * const chatModel = model.maxOutputTokens(1024)
+   * const reply = await chatModel.generate(input)
+   * ```
+   */
+  maxOutputTokens(tokens: number): ConfigurableModel
 }

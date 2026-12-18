@@ -96,3 +96,87 @@ test("Messages 每轮都需要预算，不能沿用上一次的值", async () =>
   await assert.rejects(model.generate(input), /maxOutputTokens/)
   assert.equal(count, 1)
 })
+
+for (const [protocol, field] of [
+  ["chat", "max_completion_tokens"],
+  ["responses", "max_output_tokens"],
+  ["messages", "max_tokens"]
+]) {
+  test(protocol + " 派生实例可复用，链式调用和临时覆盖不改变原实例", async () => {
+    const sent = []
+    const endpoint = "https://gateway.example.com/compat"
+    const model = createModel({ ...config, protocol, endpoint }, async (url, init) => {
+      assert.equal(url, endpoint)
+      const body = JSON.parse(init.body)
+      assert.equal(body.model, "demo")
+      sent.push(body[field])
+      return Response.json(replies[protocol])
+    })
+    const short = model.maxOutputTokens(64)
+    const long = short.maxOutputTokens(128)
+    assert.notEqual(short, model)
+    assert.notEqual(long, short)
+    assert.deepEqual(sent, [])
+    await short.generate(input)
+    await long.generate(input)
+    await short.maxOutputTokens(256).generate(input)
+    await short.generate(input, { maxOutputTokens: 32 })
+    await short.generate(input)
+    await long.generate(input)
+    assert.deepEqual(sent, [64, 128, 256, 32, 64, 128])
+    if (protocol === "messages") {
+      await assert.rejects(model.generate(input), /maxOutputTokens/)
+      assert.equal(sent.length, 6)
+    } else {
+      await model.generate(input)
+      assert.equal(sent.at(-1), undefined)
+    }
+  })
+}
+
+test("派生时校验预算，单次覆盖也受原模型的范围约束", async () => {
+  const outputTokenLimits = { min: 16, max: 256 }
+  const model = createModel({ ...config, outputTokenLimits }, () => assert.fail("不应发送"))
+  const short = model.maxOutputTokens(16)
+  outputTokenLimits.max = 512
+  assert.doesNotThrow(() => short.maxOutputTokens(256))
+  for (const value of [undefined, null, 0, 15, 257, 16.5, "64", NaN, Infinity, 2 ** 53]) {
+    assert.throws(() => short.maxOutputTokens(value), /maxOutputTokens/)
+  }
+  for (const maxOutputTokens of [null, 0, 257]) {
+    await assert.rejects(short.generate(input, { maxOutputTokens }), /maxOutputTokens/)
+  }
+})
+
+test("并发调用派生实例时，预算和取消信号互不影响", async () => {
+  const sent = []
+  const model = createModel(config, async (_, init) => {
+    sent.push([JSON.parse(init.body).max_completion_tokens, init.signal])
+    await Promise.resolve()
+    init.signal?.throwIfAborted()
+    return Response.json(replies.chat)
+  })
+  const short = model.maxOutputTokens(64)
+  const long = model.maxOutputTokens(512)
+  const controller = new AbortController()
+  const a = short.generate(input, { signal: controller.signal })
+  const b = long.generate(input)
+  controller.abort()
+  await assert.rejects(a, error => error === controller.signal.reason)
+  assert.equal((await b).text, "156")
+  await short.generate(input)
+  assert.deepEqual(sent, [[64, controller.signal], [512, undefined], [64, undefined]])
+})
+
+test("旧版输入自带的预算优先于实例默认值，两处显式预算仍须一致", async () => {
+  const sent = []
+  const model = createModel(config, async (_, init) => {
+    sent.push(JSON.parse(init.body).max_completion_tokens)
+    return Response.json(replies.chat)
+  }).maxOutputTokens(64)
+  const legacy = { instruction: "", question: input.content, maxOutputTokens: 128 }
+  await model.generate(legacy)
+  await assert.rejects(model.generate(legacy, { maxOutputTokens: 32 }), /不一致/)
+  await model.generate(input)
+  assert.deepEqual(sent, [128, 64])
+})

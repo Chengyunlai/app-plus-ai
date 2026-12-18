@@ -50,6 +50,8 @@ console.log(result.text)
 | `responses` | OpenAI Responses | OpenAI API Key |
 | `messages` | Anthropic Messages | Anthropic API Key |
 
+`instruction` 必须是字符串，可以留空。`question` 必须包含非空白字符。`maxOutputTokens` 必须是正的安全整数。
+
 选用支持对应接口的模型。密钥只保存在服务端。`signal` 可省略，也可以传入自己的取消信号。
 
 `finishReason` 为 `stop` 表示生成正常结束，为 `length` 表示达到输出上限，此时可能只有部分文本，甚至还没有正文。应用可据此决定是否重试或拆分任务。请求失败、拒答或遇到不支持的响应时，`generate()` 会抛出错误。
@@ -71,7 +73,7 @@ const config = {
 
 ## 开发
 
-[公开接口](src/index.ts) · [协议适配器和 HTTP 调用](src/model.ts) · [测试](test/model.test.mjs)
+[公开接口](src/index.ts) · [请求与结果类型](src/types.ts) · [模型调用](src/generate.ts) · [地址配置](src/endpoint.ts) · [协议适配器](src/adapters) · [测试](test/model.test.mjs)
 
 ## 许可证
 

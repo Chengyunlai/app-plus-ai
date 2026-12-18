@@ -1,8 +1,8 @@
-import type { ModelRequest, ModelResult } from "../types.js"
+import type { ModelContext, ModelResult } from "../types.js"
 
 export type Adapter = {
   headers: (key: string) => Record<string, string>
-  encode: (input: ModelRequest, model: string) => object
+  encode: (context: ModelContext, model: string, maxOutputTokens?: number) => object
   decode: (body: unknown) => ModelResult
 }
 

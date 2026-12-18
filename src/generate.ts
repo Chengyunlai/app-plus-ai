@@ -1,4 +1,5 @@
-import type { ModelConfig, ModelRequest, ModelResult } from "./types.js"
+import type { ModelConfig, ModelInput, ModelResult } from "./types.js"
+import { prepareInput } from "./input.js"
 import { resolveEndpoint } from "./endpoint.js"
 import { chat } from "./adapters/chat-completions.js"
 import { responses } from "./adapters/responses.js"
@@ -9,13 +10,7 @@ const adapters = { chat, responses, messages }
 type Send = (url: string, init: RequestInit) => Promise<Response>
 
 // JavaScript 调用方和外部配置不受 TypeScript 的类型约束。
-function validateRequest(input: ModelRequest, config: ModelConfig) {
-  if (typeof input?.instruction !== "string")
-    throw new Error("instruction 必须是字符串")
-  if (typeof input.question !== "string" || !input.question.trim())
-    throw new Error("question 必须是非空字符串")
-  if (!Number.isSafeInteger(input.maxOutputTokens) || input.maxOutputTokens <= 0)
-    throw new Error("maxOutputTokens 必须是正整数")
+function validateConfig(config: ModelConfig) {
   if (typeof config?.protocol !== "string" || !Object.hasOwn(adapters, config.protocol))
     throw new Error("protocol 指定了不支持的模型协议")
   if (typeof config.model !== "string" || !config.model.trim())
@@ -38,8 +33,8 @@ async function readResponse(response: Response): Promise<unknown> {
 /**
  * 向模型发送一次非流式文本请求，返回回答和结束原因。
  *
- * @param input - 回答要求、用户问题和输出上限。
- * @param config - 模型协议、请求地址和鉴权等服务端配置。
+ * @param input - 一条用户消息，或包含指令、历史消息和本轮问题的上下文。
+ * @param config - 模型连接信息和本轮输出预算。
  * @param send - 发送 HTTP 请求的函数，默认使用 `fetch`。测试时可传入返回固定响应的函数。
  * @returns 生成结果。达到输出上限时仍会返回结果，`finishReason` 为 `length`。
  * @throws 输入或配置无效、请求失败、模型拒答或响应格式不受支持时抛出错误。
@@ -49,26 +44,24 @@ async function readResponse(response: Response): Promise<unknown> {
  * import { generate, type ModelConfig } from "app-plus-ai"
  *
  * async function calculate(config: ModelConfig) {
- *   const result = await generate({
- *     instruction: "只返回计算结果。",
- *     question: "12 × 13 等于多少？",
- *     maxOutputTokens: 128
- *   }, config)
+ *   const input = { role: "user", content: "12 × 13 等于多少？" } as const
+ *   const result = await generate({ instruction: "只返回计算结果。", messages: [input] }, config)
  *   if (result.finishReason === "length") throw new Error("计算结果可能不完整")
  *   return result.text
  * }
  * ```
  */
 export async function generate(
-  input: ModelRequest,
+  input: ModelInput,
   config: ModelConfig,
   send: Send = fetch
 ): Promise<ModelResult> {
-  validateRequest(input, config)
+  validateConfig(config)
+  const { context, maxOutputTokens } = prepareInput(input, config)
 
   const adapter = adapters[config.protocol]
   const endpoint = resolveEndpoint(config)
-  const body = adapter.encode(input, config.model)
+  const body = adapter.encode(context, config.model, maxOutputTokens)
   const response = await send(endpoint, {
     method: "POST",
     // 避免把携带密钥的请求转发到其他地址。

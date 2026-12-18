@@ -10,15 +10,11 @@ import {
 
 export const chat: Adapter = {
   headers: createBearerHeaders,
-  encode(input, model) {
-    return {
-      model,
-      messages: [
-        { role: "system", content: input.instruction },
-        { role: "user", content: input.question }
-      ],
-      max_completion_tokens: input.maxOutputTokens
-    }
+  encode(context, model, maxOutputTokens) {
+    const messages = context.instruction === undefined
+      ? context.messages
+      : [{ role: "system", content: context.instruction }, ...context.messages]
+    return { model, messages, max_completion_tokens: maxOutputTokens }
   },
 
   decode(body) {

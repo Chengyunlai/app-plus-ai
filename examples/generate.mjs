@@ -1,25 +1,35 @@
 import { generate } from "app-plus-ai"
 
-const request = {
-  instruction: "只返回计算结果。",
-  question: "12 × 13 等于多少？",
-  maxOutputTokens: 128
-}
-
 const config = {
   protocol: "messages",
   endpoint: "https://gateway.example.com/compat/v1/messages",
   model: "demo-model",
-  apiKey: "demo"
+  apiKey: "demo",
+  // 这组限制只用于离线示例。真实接入时按服务商和模型配置。
+  outputTokenLimits: { max: 1024 }
 }
 
-// 只替换网络收发。请求体和结果都经过真实的适配器。
-const result = await generate(request, config, async (url, init) => {
-  console.log(init.method, url, JSON.parse(init.body))
+// 只模拟 HTTP 响应，两次请求都经过同一个适配器。
+const answers = ["156", "160"]
+async function send(url, init) {
+  console.log(init.method, url, init.body)
   return Response.json({
-    content: [{ type: "text", text: "156" }],
+    content: [{ type: "text", text: answers.shift() }],
     stop_reason: "end_turn"
   })
-})
+}
 
-console.log(result)
+const input = { role: "user", content: "12 × 13 等于多少？" }
+const first = await generate(input, { ...config, maxOutputTokens: 64 }, send)
+console.log(first)
+if (first.finishReason === "length") throw new Error("第一轮回答可能不完整")
+
+const context = {
+  messages: [
+    input,
+    { role: "assistant", content: first.text },
+    { role: "user", content: "再加 4 呢？" }
+  ]
+}
+const second = await generate(context, { ...config, maxOutputTokens: 128 }, send)
+console.log(second)

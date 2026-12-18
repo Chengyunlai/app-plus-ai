@@ -1,4 +1,23 @@
-/** 一次单轮文本生成请求，与具体模型协议无关。 */
+/** 一条可复用的文本消息。用户消息可单独提问，也可以放进上下文。 */
+export type ModelMessage = {
+  /** user 表示用户输入，assistant 表示已收到的模型回答。 */
+  readonly role: "user" | "assistant"
+  /** 消息正文，至少包含一个非空白字符。 */
+  readonly content: string
+}
+
+/** 本轮发送的完整文本上下文。应用负责保留历史并选择本轮要发送的内容。 */
+export type ModelContext = {
+  /** 对整段对话生效的指令。省略时不额外添加指令。 */
+  readonly instruction?: string
+  /** 按对话顺序排列的历史和本轮问题，最后一条必须来自用户。 */
+  readonly messages: readonly ModelMessage[]
+}
+
+/** 单条用户消息、包含历史的上下文，或原有的单轮请求。 */
+export type ModelInput = ModelMessage | ModelContext | ModelRequest
+
+/** 兼容早期的单轮调用。新代码可用 ModelMessage 或 ModelContext，把预算放在 ModelConfig。 */
 export type ModelRequest = {
   /** 告诉模型如何回答，可留空。例如“只返回计算结果”。 */
   instruction: string
@@ -29,6 +48,15 @@ export type ModelConfig = {
   model: string
   /** 发往目标服务的 API 密钥，只在服务端配置。 */
   apiKey: string
+  /** 本次调用的输出预算，单位为 token。Messages 必填，其他协议省略时由服务决定。 */
+  maxOutputTokens?: number
+  /** 按所选模型和服务的官方文档配置。省略时只校验正整数，实际限制由服务端执行。 */
+  outputTokenLimits?: {
+    /** 服务允许的最小预算，省略时按 1 校验。 */
+    min?: number
+    /** 服务允许的最大输出 token 数，与上下文窗口大小分开配置。 */
+    max: number
+  }
   /** 用于取消请求或设置超时。省略时由底层发送函数控制请求时限。 */
   signal?: AbortSignal
 }

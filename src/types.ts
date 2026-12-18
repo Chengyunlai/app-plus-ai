@@ -17,7 +17,7 @@ export type ModelContext = {
 /** 单条用户消息、包含历史的上下文，或原有的单轮请求。 */
 export type ModelInput = ModelMessage | ModelContext | ModelRequest
 
-/** 兼容早期的单轮调用。新代码可用 ModelMessage 或 ModelContext，把预算放在 ModelConfig。 */
+/** 兼容早期的单轮调用。新代码可用 ModelMessage 或 ModelContext，把预算放在 GenerateOptions。 */
 export type ModelRequest = {
   /** 告诉模型如何回答，可留空。例如“只返回计算结果”。 */
   instruction: string
@@ -35,7 +35,7 @@ export type ModelResult = {
   finishReason: "stop" | "length"
 }
 
-/** 服务端调用模型所需的协议、连接信息和取消信号。 */
+/** 服务端创建模型时指定的连接信息、协议和输出限制。 */
 export type ModelConfig = {
   /**
    * 包含路径的完整请求地址。省略时使用对应协议的官方地址。
@@ -48,8 +48,6 @@ export type ModelConfig = {
   model: string
   /** 发往目标服务的 API 密钥，只在服务端配置。 */
   apiKey: string
-  /** 本次调用的输出预算，单位为 token。Messages 必填，其他协议省略时由服务决定。 */
-  maxOutputTokens?: number
   /** 按所选模型和服务的官方文档配置。省略时只校验正整数，实际限制由服务端执行。 */
   outputTokenLimits?: {
     /** 服务允许的最小预算，省略时按 1 校验。 */
@@ -57,6 +55,35 @@ export type ModelConfig = {
     /** 服务允许的最大输出 token 数，与上下文窗口大小分开配置。 */
     max: number
   }
-  /** 用于取消请求或设置超时。省略时由底层发送函数控制请求时限。 */
+  /**
+   * 旧版单次调用的最大输出 token 数，省略时按协议要求处理。
+   * @deprecated 请改用 model.generate 的第二个参数。
+   */
+  maxOutputTokens?: number
+  /**
+   * 旧版单次调用的取消信号，省略时由底层发送函数控制时限。
+   * @deprecated 请通过 model.generate 的第二个参数传入取消信号。
+   */
   signal?: AbortSignal
+}
+
+/** 仅对当前请求生效的生成参数。 */
+export type GenerateOptions = {
+  /** 本轮允许生成的最大 token 数，必须是正的安全整数。Messages 必填，其他协议省略时由服务决定。 */
+  maxOutputTokens?: number
+  /** 取消本次请求或设置超时。省略时由底层发送函数控制请求时限。 */
+  signal?: AbortSignal
+}
+
+/** 可以在多个功能或会话中复用的模型实例，不保存对话历史。 */
+export interface Model {
+  /**
+   * 发送一次非流式文本请求。
+   *
+   * @param input - 一条用户消息，或包含指令、历史消息和本轮问题的上下文。
+   * @param options - 本轮的输出预算和取消信号。使用 Messages 时需要指定输出预算。
+   * @returns 回答和结束原因。达到输出上限时 finishReason 为 length，正文可能不完整。
+   * @throws 输入或预算无效、请求失败、模型拒答或响应格式不受支持时抛出错误。
+   */
+  generate(input: ModelInput, options?: GenerateOptions): Promise<ModelResult>
 }

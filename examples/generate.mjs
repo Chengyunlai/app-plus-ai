@@ -1,4 +1,4 @@
-import { generate } from "app-plus-ai"
+import { createModel } from "app-plus-ai"
 
 const config = {
   protocol: "messages",
@@ -19,8 +19,9 @@ async function send(url, init) {
   })
 }
 
+const model = createModel(config, send)
 const input = { role: "user", content: "12 × 13 等于多少？" }
-const first = await generate(input, { ...config, maxOutputTokens: 64 }, send)
+const first = await model.generate(input, { maxOutputTokens: 64 })
 console.log(first)
 if (first.finishReason === "length") throw new Error("第一轮回答可能不完整")
 
@@ -31,5 +32,5 @@ const context = {
     { role: "user", content: "再加 4 呢？" }
   ]
 }
-const second = await generate(context, { ...config, maxOutputTokens: 128 }, send)
+const second = await model.generate(context, { maxOutputTokens: 128 })
 console.log(second)

@@ -2,7 +2,7 @@
 
 给 App 加上 AI 能力。
 
-App+AI 是一个用 TypeScript 编写的 Agent Harness 项目。应用通过 `generate()` 调用模型。切换模型服务时，只需改配置，业务代码始终读取 `text` 和 `finishReason`。
+App+AI 是一个用 TypeScript 编写的 Agent Harness 项目。应用用 `createModel()` 创建一次模型实例，之后通过 `model.generate()` 发起请求。切换模型服务时，只需改配置，业务代码始终读取 `text` 和 `finishReason`。
 
 目前支持单轮和多轮的非流式文本问答。应用决定每次发送哪些历史消息、使用什么指令、给回答预留多少 token。
 
@@ -23,17 +23,17 @@ npm test
 运行 `npm run build` 后，在仓库根目录创建 `ask.mjs`，并在服务端设置 `OPENAI_API_KEY` 和 `OPENAI_MODEL`。执行 `node ask.mjs` 会向 OpenAI 发送一次请求，可能产生费用。
 
 ```js
-import { generate } from "app-plus-ai"
+import { createModel } from "app-plus-ai"
 
 const config = {
   protocol: "responses",
   model: process.env.OPENAI_MODEL,
-  apiKey: process.env.OPENAI_API_KEY,
-  signal: AbortSignal.timeout(30_000)
+  apiKey: process.env.OPENAI_API_KEY
 }
 
+const model = createModel(config)
 const input = { role: "user", content: "12 × 13 等于多少？" }
-const result = await generate(input, config)
+const result = await model.generate(input)
 
 if (result.finishReason === "length") {
   console.warn("输出已达上限，答案可能不完整")
@@ -47,16 +47,34 @@ console.log(result.text)
 | `responses` | OpenAI Responses | OpenAI API Key |
 | `messages` | Anthropic Messages | Anthropic API Key |
 
+创建实例时会校验配置、选择协议适配器并确定请求地址。调用 `model.generate(input, options)` 时才发送请求。切换服务、模型或密钥时，用新配置创建另一个实例。
+
+业务函数可以接收一个 `Model`，由调用方决定具体使用哪个模型。
+
+```ts
+import type { Model } from "app-plus-ai"
+
+function translate(model: Model, text: string, budget: number) {
+  return model.generate({
+    instruction: "翻译成中文。",
+    messages: [{ role: "user", content: text }]
+  }, { maxOutputTokens: budget })
+}
+```
+
 ## 复用消息，组合上下文
 
-上例中的 `input` 既可以单独发送，也可以直接放进下一轮的 `messages`。以下代码接在上例后面，会再发一次请求。
+上例中的 `input` 既可以单独发送，也可以直接放进下一轮的 `messages`。以下代码接在 `ask.mjs` 的末尾，会再发一次请求。
 
 ```js
 if (result.finishReason === "stop") {
   const history = [input, { role: "assistant", content: result.text }]
   const followUp = { role: "user", content: "再加 4 呢？" }
   const context = { messages: [...history, followUp] }
-  const next = await generate(context, { ...config, maxOutputTokens: 256 })
+  const next = await model.generate(context, {
+    maxOutputTokens: 256,
+    signal: AbortSignal.timeout(30_000)
+  })
   console.log(next.text, next.finishReason)
 }
 ```
@@ -67,28 +85,28 @@ if (result.finishReason === "stop") {
 
 ## 每次调用的输出预算
 
-`config.maxOutputTokens` 是本轮允许生成的 token 数。Chat Completions 和 Responses 可以省略，由服务决定。Messages 需要显式设置。部分模型的推理 token 也会占用预算。
+`GenerateOptions` 只影响本次调用。`maxOutputTokens` 是本轮允许生成的最大 token 数。Chat Completions 和 Responses 可以省略，由服务决定。Messages 需要显式设置。部分模型的推理 token 也会占用预算。
 
 按所选服务、模型和调用方式查阅官方限制，把允许范围与模型配置保存在一起。比如 [GPT-4.1 mini](https://developers.openai.com/api/docs/models/gpt-4.1-mini) 的最大输出为 32,768 个 token。以下示例给这次调用分配 256 个 token。
 
 ```js
-const options = {
+const mini = createModel({
   ...config,
   model: "gpt-4.1-mini",
-  outputTokenLimits: { max: 32768 },
-  maxOutputTokens: 256
-}
+  outputTokenLimits: { max: 32768 }
+})
+const reply = await mini.generate(input, { maxOutputTokens: 256 })
 ```
 
 `outputTokenLimits` 支持可选的 `min`。显式预算超出配置范围会在发送前报错。未配置范围时只检查正的安全整数。切换模型时一并更新范围。App+AI 不会自动查询服务商限制、计算剩余上下文窗口或裁剪历史。
 
 接口参数见 [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)、[Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) 和 [Messages](https://platform.claude.com/docs/en/api/messages/create)。
 
-旧版 `generate({ instruction, question, maxOutputTokens }, config)` 仍可用。若两处都提供预算，数值必须一致。
+旧版 `generate(input, config, send?)` 仍可用，支持原先的 `{ instruction, question, maxOutputTokens }`。若两处都提供预算，数值必须一致。迁移时将 `maxOutputTokens` 和 `signal` 从旧配置移到 `model.generate` 的第二个参数，将自定义的 `send` 传给 `createModel(config, send)`。
 
-选用支持对应接口的模型。密钥只保存在服务端。`signal` 可省略，也可以传入自己的取消信号。
+选用支持对应接口的模型。密钥只保存在服务端。`signal` 可省略，也可以为每次调用单独传入取消信号。
 
-`finishReason` 为 `stop` 表示生成正常结束，为 `length` 表示达到输出上限，此时可能只有部分文本，甚至还没有正文。应用可据此决定是否重试或拆分任务。请求失败、拒答或遇到不支持的响应时，`generate()` 会抛出错误。
+`finishReason` 为 `stop` 表示生成正常结束，为 `length` 表示达到输出上限，此时可能只有部分文本，甚至还没有正文。应用可据此决定是否重试或拆分任务。请求失败、拒答或遇到不支持的响应时，`model.generate()` 会抛出错误。
 
 ## 接入兼容服务
 
@@ -107,7 +125,7 @@ const config = {
 
 ## 开发
 
-[公开接口](src/index.ts) · [请求与结果类型](src/types.ts) · [上下文与预算](src/input.ts) · [模型调用](src/generate.ts) · [地址配置](src/endpoint.ts) · [协议适配器](src/adapters) · [测试](test/model.test.mjs)
+[公开接口](src/index.ts) · [请求与结果类型](src/types.ts) · [输入与上下文](src/input.ts) · [模型初始化与生成](src/generate.ts) · [地址配置](src/endpoint.ts) · [协议适配器](src/adapters) · [测试](test/model.test.mjs)
 
 ## 许可证
 

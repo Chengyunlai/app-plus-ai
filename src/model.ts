@@ -10,7 +10,6 @@ export type ModelResult = {
 }
 
 type Adapter = {
-  url: string
   headers: (key: string) => Record<string, string>
   encode: (input: ModelRequest, model: string) => object
   decode: (body: unknown) => ModelResult
@@ -51,7 +50,6 @@ function bearer(key: string) {
 }
 
 export const chat: Adapter = {
-  url: "https://api.openai.com/v1/chat/completions",
   headers: bearer,
   encode(input, model) {
     return {
@@ -77,7 +75,6 @@ export const chat: Adapter = {
 }
 
 export const responses: Adapter = {
-  url: "https://api.openai.com/v1/responses",
   headers: bearer,
   encode(input, model) {
     return {
@@ -106,7 +103,6 @@ export const responses: Adapter = {
 }
 
 export const messages: Adapter = {
-  url: "https://api.anthropic.com/v1/messages",
   headers: key => ({
     "x-api-key": key,
     "anthropic-version": "2023-06-01"
@@ -132,11 +128,31 @@ export const messages: Adapter = {
 
 export const adapters = { chat, responses, messages }
 
+const defaultEndpoints: Record<keyof typeof adapters, string> = {
+  chat: "https://api.openai.com/v1/chat/completions",
+  responses: "https://api.openai.com/v1/responses",
+  messages: "https://api.anthropic.com/v1/messages"
+}
+
 export type ModelConfig = {
+  /** 完整请求地址，省略时使用对应协议的官方地址。仅从可信服务端配置读取。 */
+  endpoint?: string
   protocol: keyof typeof adapters
   model: string
   apiKey: string
   signal?: AbortSignal
+}
+
+function resolveEndpoint({ protocol, endpoint }: ModelConfig) {
+  if (endpoint === undefined) return defaultEndpoints[protocol]
+  if (typeof endpoint !== "string" || !/^https?:\/\//i.test(endpoint) || !URL.canParse(endpoint))
+    throw new Error("endpoint 必须是完整的请求地址")
+  const url = new URL(endpoint)
+  if (url.username || url.password || endpoint.includes("#"))
+    throw new Error("endpoint 不能包含用户凭据或片段")
+  if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
+    throw new Error("远程 endpoint 必须使用 HTTPS")
+  return url.href
 }
 
 type Send = (url: string, init: RequestInit) => Promise<Response>
@@ -151,8 +167,9 @@ export async function generate(
   if (!Number.isSafeInteger(input.maxOutputTokens) || input.maxOutputTokens <= 0)
     throw new Error("maxOutputTokens 必须是正整数")
   const adapter = adapters[config.protocol]
+  const endpoint = resolveEndpoint(config)
   const body = adapter.encode(input, config.model)
-  const response = await send(adapter.url, {
+  const response = await send(endpoint, {
     method: "POST",
     redirect: "error",
     signal: config.signal,

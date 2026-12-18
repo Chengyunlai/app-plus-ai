@@ -4,7 +4,7 @@
 
 App+AI 是一个用 TypeScript 编写的 Agent Harness 项目。应用通过 `generate()` 调用模型。切换模型服务时，只需改配置，业务代码始终读取 `text` 和 `finishReason`。
 
-目前支持单轮、非流式的文本问答。后续会逐步支持上下文管理和工具调用，让应用决定模型能看到哪些信息、执行哪些操作，以及何时需要用户确认。
+目前支持单轮和多轮的非流式文本问答。应用决定每次发送哪些历史消息、使用什么指令、给回答预留多少 token。
 
 ## 本地运行
 
@@ -16,7 +16,7 @@ npm run example
 npm test
 ```
 
-[离线示例](examples/generate.mjs) 模拟调用兼容 Messages 协议的网关，打印请求和转换后的结果。它用固定响应代替网络请求，不需要 API 密钥。项目尚未发布到 npm。
+[离线示例](examples/generate.mjs) 复用第一轮的问题和回答，打印两轮 Messages 请求和转换结果。它用固定响应代替网络请求，不需要 API 密钥。项目尚未发布到 npm。
 
 ## 调用模型
 
@@ -32,11 +32,8 @@ const config = {
   signal: AbortSignal.timeout(30_000)
 }
 
-const result = await generate({
-  instruction: "只返回计算结果。",
-  question: "12 × 13 等于多少？",
-  maxOutputTokens: 128
-}, config)
+const input = { role: "user", content: "12 × 13 等于多少？" }
+const result = await generate(input, config)
 
 if (result.finishReason === "length") {
   console.warn("输出已达上限，答案可能不完整")
@@ -50,7 +47,44 @@ console.log(result.text)
 | `responses` | OpenAI Responses | OpenAI API Key |
 | `messages` | Anthropic Messages | Anthropic API Key |
 
-`instruction` 必须是字符串，可以留空。`question` 必须包含非空白字符。`maxOutputTokens` 必须是正的安全整数。
+## 复用消息，组合上下文
+
+上例中的 `input` 既可以单独发送，也可以直接放进下一轮的 `messages`。以下代码接在上例后面，会再发一次请求。
+
+```js
+if (result.finishReason === "stop") {
+  const history = [input, { role: "assistant", content: result.text }]
+  const followUp = { role: "user", content: "再加 4 呢？" }
+  const context = { messages: [...history, followUp] }
+  const next = await generate(context, { ...config, maxOutputTokens: 256 })
+  console.log(next.text, next.finishReason)
+}
+```
+
+`ModelMessage` 的角色为 `user` 或 `assistant`，正文至少包含一个非空白字符。`ModelContext` 可带统一指令，例如 `{ instruction: "只返回计算结果。", messages: [input] }`。最后一条消息必须来自用户。App+AI 按传入顺序发送消息，不修改原数组，也不会自动保存历史。
+
+复用相同的指令和历史，在末尾追加新消息，有助于保持提示词前缀稳定。缓存能否命中还取决于模型、长度和服务商设置。当前版本不设置缓存断点，也不统计命中。参见 [OpenAI 提示缓存](https://developers.openai.com/api/docs/guides/prompt-caching) 和 [Anthropic 提示缓存](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)。
+
+## 每次调用的输出预算
+
+`config.maxOutputTokens` 是本轮允许生成的 token 数。Chat Completions 和 Responses 可以省略，由服务决定。Messages 需要显式设置。部分模型的推理 token 也会占用预算。
+
+按所选服务、模型和调用方式查阅官方限制，把允许范围与模型配置保存在一起。比如 [GPT-4.1 mini](https://developers.openai.com/api/docs/models/gpt-4.1-mini) 的最大输出为 32,768 个 token。以下示例给这次调用分配 256 个 token。
+
+```js
+const options = {
+  ...config,
+  model: "gpt-4.1-mini",
+  outputTokenLimits: { max: 32768 },
+  maxOutputTokens: 256
+}
+```
+
+`outputTokenLimits` 支持可选的 `min`。显式预算超出配置范围会在发送前报错。未配置范围时只检查正的安全整数。切换模型时一并更新范围。App+AI 不会自动查询服务商限制、计算剩余上下文窗口或裁剪历史。
+
+接口参数见 [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)、[Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) 和 [Messages](https://platform.claude.com/docs/en/api/messages/create)。
+
+旧版 `generate({ instruction, question, maxOutputTokens }, config)` 仍可用。若两处都提供预算，数值必须一致。
 
 选用支持对应接口的模型。密钥只保存在服务端。`signal` 可省略，也可以传入自己的取消信号。
 
@@ -73,7 +107,7 @@ const config = {
 
 ## 开发
 
-[公开接口](src/index.ts) · [请求与结果类型](src/types.ts) · [模型调用](src/generate.ts) · [地址配置](src/endpoint.ts) · [协议适配器](src/adapters) · [测试](test/model.test.mjs)
+[公开接口](src/index.ts) · [请求与结果类型](src/types.ts) · [上下文与预算](src/input.ts) · [模型调用](src/generate.ts) · [地址配置](src/endpoint.ts) · [协议适配器](src/adapters) · [测试](test/model.test.mjs)
 
 ## 许可证
 

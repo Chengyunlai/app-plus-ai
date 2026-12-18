@@ -11,14 +11,12 @@ export const messages: Adapter = {
     "x-api-key": key,
     "anthropic-version": "2023-06-01"
   }),
-  encode(input, model) {
+  encode(context, model, maxOutputTokens) {
     return {
       model,
-      system: input.instruction,
-      messages: [
-        { role: "user", content: input.question }
-      ],
-      max_tokens: input.maxOutputTokens
+      system: context.instruction,
+      messages: context.messages,
+      max_tokens: maxOutputTokens
     }
   },
 

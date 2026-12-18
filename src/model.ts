@@ -1,0 +1,170 @@
+export type ModelRequest = {
+  instruction: string
+  question: string
+  maxOutputTokens: number
+}
+
+export type ModelResult = {
+  text: string
+  finishReason: "stop" | "length"
+}
+
+type Adapter = {
+  url: string
+  headers: (key: string) => Record<string, string>
+  encode: (input: ModelRequest, model: string) => object
+  decode: (body: unknown) => ModelResult
+}
+
+// 只处理单轮纯文本，拒绝未支持的响应，避免把半段回答当成完整结果。
+function object(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("缺少对象")
+  return value as Record<string, unknown>
+}
+
+function items(value: unknown) {
+  if (!Array.isArray(value)) throw new Error("缺少数组")
+  return value.map(object)
+}
+
+function text(value: unknown) {
+  if (typeof value !== "string") throw new Error("缺少文本")
+  return value
+}
+
+function blocks(content: unknown, type: string) {
+  return items(content).map(block => {
+    if (block.type !== type) throw new Error("仅支持纯文本")
+    return text(block.text)
+  }).join("")
+}
+
+function finish(reason: unknown, stop: string, limit: string): ModelResult["finishReason"] {
+  if (reason === stop) return "stop"
+  if (reason === limit) return "length"
+  throw new Error("不支持的结束原因")
+}
+
+function bearer(key: string) {
+  return { Authorization: "Bearer " + key }
+}
+
+export const chat: Adapter = {
+  url: "https://api.openai.com/v1/chat/completions",
+  headers: bearer,
+  encode(input, model) {
+    return {
+      model,
+      messages: [
+        { role: "system", content: input.instruction },
+        { role: "user", content: input.question }
+      ],
+      max_completion_tokens: input.maxOutputTokens
+    }
+  },
+  decode(body) {
+    const choice = items(object(body).choices)[0]
+    if (!choice) throw new Error("缺少候选回答")
+    const message = object(choice.message)
+    if (message.refusal || message.tool_calls != null)
+      throw new Error("模型拒绝回答或请求调用工具")
+    return {
+      text: text(message.content),
+      finishReason: finish(choice.finish_reason, "stop", "length")
+    }
+  }
+}
+
+export const responses: Adapter = {
+  url: "https://api.openai.com/v1/responses",
+  headers: bearer,
+  encode(input, model) {
+    return {
+      model,
+      instructions: input.instruction,
+      input: input.question,
+      max_output_tokens: input.maxOutputTokens
+    }
+  },
+  decode(body) {
+    const reply = object(body)
+    const messages = items(reply.output)
+      .filter(item => item.type !== "reasoning")
+    if (messages.some(item => item.type !== "message"))
+      throw new Error("仅支持文本消息")
+    const answer = messages.map(message =>
+      blocks(message.content, "output_text")
+    ).join("")
+    if (reply.status === "incomplete" &&
+        object(reply.incomplete_details).reason === "max_output_tokens")
+      return { text: answer, finishReason: "length" }
+    if (reply.status !== "completed" || !messages.length)
+      throw new Error("没有正常完成的消息")
+    return { text: answer, finishReason: "stop" }
+  }
+}
+
+export const messages: Adapter = {
+  url: "https://api.anthropic.com/v1/messages",
+  headers: key => ({
+    "x-api-key": key,
+    "anthropic-version": "2023-06-01"
+  }),
+  encode(input, model) {
+    return {
+      model,
+      system: input.instruction,
+      messages: [
+        { role: "user", content: input.question }
+      ],
+      max_tokens: input.maxOutputTokens
+    }
+  },
+  decode(body) {
+    const reply = object(body)
+    return {
+      text: blocks(reply.content, "text"),
+      finishReason: finish(reply.stop_reason, "end_turn", "max_tokens")
+    }
+  }
+}
+
+export const adapters = { chat, responses, messages }
+
+export type ModelConfig = {
+  protocol: keyof typeof adapters
+  model: string
+  apiKey: string
+  signal?: AbortSignal
+}
+
+type Send = (url: string, init: RequestInit) => Promise<Response>
+
+export async function generate(
+  input: ModelRequest, config: ModelConfig, send: Send = fetch
+): Promise<ModelResult> {
+  if (!Object.hasOwn(adapters, config.protocol))
+    throw new Error("不支持的模型协议")
+  if (!config.model?.trim() || !config.apiKey?.trim())
+    throw new Error("缺少模型名或 API 密钥")
+  if (!Number.isSafeInteger(input.maxOutputTokens) || input.maxOutputTokens <= 0)
+    throw new Error("maxOutputTokens 必须是正整数")
+  const adapter = adapters[config.protocol]
+  const body = adapter.encode(input, config.model)
+  const response = await send(adapter.url, {
+    method: "POST",
+    redirect: "error",
+    signal: config.signal,
+    headers: {
+      "Content-Type": "application/json",
+      ...adapter.headers(config.apiKey)
+    },
+    body: JSON.stringify(body)
+  })
+  if (!response.ok) throw new Error("HTTP " + response.status)
+  const result = adapter.decode(await response.json())
+  if (result.finishReason === "stop" && !result.text)
+    throw new Error("响应没有文本")
+  return result
+}

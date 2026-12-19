@@ -1,30 +1,41 @@
-import { composeContext, createModel } from "app-plus-ai"
+import { createContext, createModel } from "app-plus-ai"
 
-const pencils = {
-  input: { role: "user", content: "12 捆铅笔，每捆 13 支，一共多少支？" },
-  result: { text: "156 支。", finishReason: "stop" }
+const instruction = { kind: "instruction", text: "只返回需要改动的那一行代码。" }
+const code = {
+  kind: "reference", source: "cart.ts",
+  text: "function total(prices: number[]) {\n  return prices.reduce((sum, price) => sum + price)\n}"
 }
-const distance = {
-  input: { role: "user", content: "1 米等于多少厘米？" },
-  result: { text: "100 厘米。", finishReason: "stop" }
+const log = {
+  kind: "reference", source: "测试输出",
+  text: "TypeError: Reduce of empty array with no initial value"
 }
-const input = { role: "user", content: "再加 4 支，能装满几盒？" }
-const options = {
-  input,
-  instruction: "列出算式。",
-  history: [pencils, distance],
-  references: ["每盒装 8 支铅笔。"]
+const history = {
+  kind: "history",
+  turns: [{
+    input: { role: "user", content: "清空购物车后，总价显示 0 元，怎么写测试？" },
+    result: { text: "expect(total([])).toBe(0)", finishReason: "stop" }
+  }]
 }
+const input = { role: "user", content: "帮我修复这个 Bug。" }
 
-// 只看最近一轮会丢失铅笔数量。由应用明确选择要发送的问答。
-const recent = composeContext({ ...options, maxTurns: 1 })
-console.log("只取最近一轮", recent.messages)
-const context = composeContext({ ...options, history: [pencils] })
+const context = createContext()
+context.add(instruction)
+context.add(code)
+context.add(log)
+context.add(history)
+context.add(input)
 
-// 用固定响应代替在线模型，查看适配器实际生成的请求体。
+// 在本地查看实际请求体，用固定回答代替在线模型。
 const model = createModel({ protocol: "chat", model: "demo", apiKey: "demo" }, async (_, init) => {
   console.log("本轮请求", JSON.parse(init.body))
-  const message = { role: "assistant", content: "(156 + 4) ÷ 8 = 20 盒。" }
+  const message = { role: "assistant", content: "return prices.reduce((sum, price) => sum + price, 0)" }
   return Response.json({ choices: [{ message, finish_reason: "stop" }] })
 })
-console.log("模拟回答", await model.maxOutputTokens(128).generate(context))
+const result = await model.maxOutputTokens(128).generate(context)
+console.log("模拟回答", result.text)
+
+// 下一轮只复用问答，不再发送旧代码和日志。
+const followUp = createContext()
+followUp.add({ kind: "history", turns: [{ input, result }] })
+followUp.add({ role: "user", content: "最后的 0 有什么用？" })
+console.log("追问", followUp.messages)

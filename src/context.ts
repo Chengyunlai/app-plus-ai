@@ -1,12 +1,7 @@
-import type { ModelContext, ModelMessage, ModelResult } from "./types.js"
+import type { ModelContext, ModelMessage } from "./types.js"
+import { copyTurn, userMessage, type ConversationTurn } from "./turn.js"
 
-/** 一轮问答。保留原始用户消息和模型返回的结束原因，方便选择历史时检查回答是否被截断。 */
-export interface ConversationTurn {
-  /** 当时的用户消息。避免把临时拼入的参考资料也存成用户的问题。 */
-  readonly input: ModelMessage
-  /** 当时的模型结果。只有正常结束且包含正文的结果才能作为完整回答发送。 */
-  readonly result: ModelResult
-}
+export type { ConversationTurn } from "./turn.js"
 
 /** 组成一次文本请求所需的内容。调用方决定本轮可以使用哪些历史和资料。 */
 export interface ContextOptions {
@@ -22,13 +17,6 @@ export interface ContextOptions {
   readonly references?: readonly string[]
 }
 
-function userMessage(input: ModelMessage, field: string): ModelMessage {
-  if (input?.role !== "user") throw new Error(field + ".role 必须是 user")
-  if (typeof input.content !== "string" || !input.content.trim())
-    throw new Error(field + ".content 必须是非空字符串")
-  return { role: "user", content: input.content }
-}
-
 function historyMessages(history: readonly ConversationTurn[], maxTurns?: number): ModelMessage[] {
   if (!Array.isArray(history)) throw new Error("history 必须是数组")
   if (maxTurns !== undefined && (!Number.isSafeInteger(maxTurns) || maxTurns < 0))
@@ -36,12 +24,8 @@ function historyMessages(history: readonly ConversationTurn[], maxTurns?: number
   const messages: ModelMessage[] = []
   const start = maxTurns === undefined ? 0 : Math.max(0, history.length - maxTurns)
   for (let index = start; index < history.length; index++) {
-    const turn = history[index]
-    const question = userMessage(turn?.input, `history[${index}].input`)
-    const result = turn.result
-    if (result?.finishReason !== "stop" || typeof result.text !== "string" || !result.text.trim())
-      throw new Error(`history[${index}].result 必须是正常结束且有正文的回答`)
-    messages.push(question, { role: "assistant", content: result.text })
+    const { input, result } = copyTurn(history[index]!, `history[${index}]`)
+    messages.push(input, { role: "assistant", content: result.text })
   }
 
   return messages

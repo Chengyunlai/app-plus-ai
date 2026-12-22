@@ -16,7 +16,7 @@ npm run example
 npm test
 ```
 
-[离线示例](examples/generate.mjs) 复用第一轮的问题和回答，打印两轮 Messages 请求和转换结果。[上下文示例](examples/context.mjs) 把选中的代码、测试输出和历史问答放进一次请求，再用新上下文追问。两个示例都使用固定响应，无需 API 密钥。项目尚未发布到 npm。
+[离线示例](examples/generate.mjs) 复用第一轮的问题和回答，打印两轮 Messages 请求和转换结果。[上下文示例](examples/context.mjs) 把选中的代码、测试输出和历史问答放进一次请求，再用新上下文追问。[会话示例](examples/session.mjs) 用同一段会话连续提问两次，对照本次请求和已经保存的问答。示例都使用固定响应，无需 API 密钥。项目尚未发布到 npm。
 
 ## 调用模型
 
@@ -62,9 +62,34 @@ function translate(model: Model, text: string) {
 }
 ```
 
+## 在同一段会话里追问
+
+每段对话创建一个 `Session`，每次调用模型前创建一份 `Context`。下面的函数接收已有的模型实例和会话。
+
+```js
+import { composeContext, createSession } from "app-plus-ai"
+
+async function ask(model, session, content) {
+  const input = { role: "user", content }
+  const context = composeContext({ history: session.turns, input })
+  const result = await model.generate(context)
+  if (result.finishReason !== "stop") throw new Error("回答被截断")
+  session.append({ input, result })
+  return result.text
+}
+
+const session = createSession()
+await ask(model, session, "12 × 13 等于多少？")
+await ask(model, session, "再加 4 呢？")
+```
+
+`session.turns` 是按追加顺序排列的只读快照。后续追加不会改写已有的快照或上下文。每次调用带哪些历史由应用决定。省略 `history` 可以单独提问，已有会话保持不变。
+
+`session.append({ input, result })` 只接受有效的用户消息和正常结束且有正文的回答。传入原始问题，临时资料就不会混进历史。会话只保存在内存里。应用负责按会话隔离数据、安排同一会话的请求顺序，以及按需持久化。
+
 ## 复用消息，组合上下文
 
-上例中的 `input` 既可以单独发送，也可以直接放进下一轮的 `messages`。以下代码接在 `ask.mjs` 的末尾，会再发一次请求。
+前面 `ask.mjs` 中的 `input` 既可以单独发送，也可以直接放进下一轮的 `messages`。以下代码接在 `ask.mjs` 的末尾，会再发一次请求。
 
 ```js
 if (result.finishReason === "stop") {
@@ -166,7 +191,7 @@ const config = {
 
 ## 开发
 
-[公开接口](src/index.ts) · [请求与结果类型](src/types.ts) · [组合上下文](src/context.ts) · [输入校验](src/input.ts) · [模型初始化与生成](src/generate.ts) · [地址配置](src/endpoint.ts) · [协议适配器](src/adapters) · [测试](test/model.test.mjs)
+[公开接口](src/index.ts) · [请求与结果类型](src/types.ts) · [会话](src/session.ts) · [组合上下文](src/context.ts) · [输入校验](src/input.ts) · [模型初始化与生成](src/generate.ts) · [地址配置](src/endpoint.ts) · [协议适配器](src/adapters) · [测试](test/model.test.mjs)
 
 ## 许可证
 

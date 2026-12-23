@@ -1,9 +1,17 @@
-import type { ModelContext, ModelResult } from "../types.js"
+import type { ModelConfig, ModelContext, ModelResult, ToolCall, ToolCallResult, ToolDefinition, ToolResultMessage } from "../types.js"
+
+export type RequestSettings = {
+  model: string
+  maxOutputTokens?: number
+  tools?: readonly ToolDefinition[]
+}
 
 export type Adapter = {
+  supportsTools: boolean
   headers: (key: string) => Record<string, string>
-  encode: (context: ModelContext, model: string, maxOutputTokens?: number) => object
-  decode: (body: unknown) => ModelResult
+  encode: (context: ModelContext, settings: RequestSettings) => object
+  // toolsEnabled 为 false 时，响应中的工具调用按不支持的内容处理。
+  decode: (body: unknown, toolsEnabled: boolean) => ModelResult | ToolCallResult
 }
 
 type JsonObject = Record<string, unknown>
@@ -47,6 +55,18 @@ export function normalizeFinishReason(
   if (reason === stop) return "stop"
   if (reason === limit) return "length"
   throw new Error(field + " 包含不支持的结束原因")
+}
+
+export function createToolCallResult(
+  protocol: ModelConfig["protocol"], text: string, toolCalls: ToolCall[], content: unknown
+): ToolCallResult {
+  const native = { protocol, content }
+  return { text, finishReason: "tool_calls", message: { role: "assistant", content: text, toolCalls, native } }
+}
+
+// OpenAI 的两种协议没有工具失败字段，写进正文以免丢失这项信息。
+export function toolResultText(message: ToolResultMessage) {
+  return message.isError ? "工具执行失败：\n" + message.content : message.content
 }
 
 export function createBearerHeaders(key: string) {

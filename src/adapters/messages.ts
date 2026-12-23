@@ -11,7 +11,8 @@ export const messages: Adapter = {
     "x-api-key": key,
     "anthropic-version": "2023-06-01"
   }),
-  encode(context, model, maxOutputTokens) {
+  supportsTools: false,
+  encode(context, { model, maxOutputTokens }) {
     return {
       model,
       system: context.instruction,

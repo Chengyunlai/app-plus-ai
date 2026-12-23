@@ -16,7 +16,7 @@ npm run example
 npm test
 ```
 
-[离线示例](examples/generate.mjs) 复用第一轮的问题和回答，打印两轮 Messages 请求和转换结果。[上下文示例](examples/context.mjs) 把选中的代码、测试输出和历史问答放进一次请求，再用新上下文追问。[会话示例](examples/session.mjs) 用同一段会话连续提问两次，对照本次请求和已经保存的问答。[错误示例](examples/errors.mjs) 区分可以重试的限流和需要用户处理的额度不足。示例都使用固定响应，无需 API 密钥。项目尚未发布到 npm。
+[离线示例](examples/generate.mjs) 复用第一轮的问题和回答，打印两轮 Messages 请求和转换结果。[上下文示例](examples/context.mjs) 把选中的代码、测试输出和历史问答放进一次请求，再用新上下文追问。[会话示例](examples/session.mjs) 用同一段会话连续提问两次，对照本次请求和已经保存的问答。[错误示例](examples/errors.mjs) 区分可以重试的限流和需要用户处理的额度不足。[工具示例](examples/tools.mjs) 让模型查询库存后再回答。示例都使用固定响应，无需 API 密钥。项目尚未发布到 npm。
 
 ## 调用模型
 
@@ -173,6 +173,57 @@ const reply = await mini.maxOutputTokens(256).generate(input)
 选用支持对应接口的模型。密钥只保存在服务端。`signal` 可省略，也可以为每次调用单独传入取消信号。
 
 `finishReason` 为 `stop` 表示生成正常结束，为 `length` 表示达到输出上限，此时可能只有部分文本，甚至还没有正文。应用可据此决定是否重试或拆分任务。请求失败、拒答或遇到不支持的响应时，`model.generate()` 会抛出错误。
+
+## 让模型请求工具
+
+把工具说明传给 `model.generate()`，模型就可以请求应用执行操作。以下代码沿用前面的 `model`，`readStock` 由应用实现。目前支持 `chat` 协议。
+
+```js
+const tools = [{
+  name: "get_stock",
+  description: "查询商品的当前库存。",
+  parameters: {
+    type: "object",
+    properties: { sku: { type: "string", description: "商品编号" } },
+    required: ["sku"]
+  }
+}]
+
+async function runStock(call) {
+  const result = { role: "tool", toolCallId: call.id }
+  if (call.name !== "get_stock") return { ...result, isError: true, content: "不支持此工具" }
+
+  let args
+  try {
+    args = JSON.parse(call.arguments)
+  } catch {
+    return { ...result, isError: true, content: "参数必须是有效的 JSON" }
+  }
+  if (typeof args?.sku !== "string" || !args.sku.trim())
+    return { ...result, isError: true, content: "请提供非空的商品编号" }
+
+  try {
+    return { ...result, content: String(await readStock(args.sku)) }
+  } catch {
+    return { ...result, isError: true, content: "库存查询失败" }
+  }
+}
+
+const messages = [{ role: "user", content: "A-1 还有货吗？" }]
+const reply = await model.generate({ messages }, { tools })
+
+if (reply.finishReason === "tool_calls") {
+  messages.push(reply.message)
+  for (const call of reply.message.toolCalls) messages.push(await runStock(call))
+  const answer = await model.generate({ messages }, { tools })
+  console.log(answer.text)
+}
+```
+
+- App+AI 只返回调用请求，不会执行工具。参数由模型生成，执行前应检查工具名和参数。
+- 同一条消息中的调用 ID 必须唯一且不能全为空白。SDK 在返回调用前检查这两点。每次调用都需要返回一条 `tool` 消息，执行失败时设置 `isError: true`。
+- 把 `reply.message` 原样放进下一次请求。它的 `native` 字段保存服务返回的原始内容，推理模型可能需要用它延续思考。修改正文、调用列表或更早的历史后，请移除 `native`。若保留的原始消息与当前正文或调用列表不一致，SDK 会在发送前报错。
+- 没有提供工具时，返回值和以前一样只有 `stop` 和 `length`。
 
 ## 处理请求失败
 

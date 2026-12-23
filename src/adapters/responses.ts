@@ -9,7 +9,8 @@ import {
 
 export const responses: Adapter = {
   headers: createBearerHeaders,
-  encode(context, model, maxOutputTokens) {
+  supportsTools: false,
+  encode(context, { model, maxOutputTokens }) {
     // 单条用户消息保留原有的字符串写法，多轮输入保留每条消息的角色。
     const [first] = context.messages
     const input = first && context.messages.length === 1 ? first.content : context.messages

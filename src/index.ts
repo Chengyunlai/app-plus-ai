@@ -1,5 +1,5 @@
 export { createModel, generate } from "./generate.js"
-export type { ConfigurableModel, GenerateOptions, Model, ModelConfig, ModelContext, ModelInput, ModelMessage, ModelRequest, ModelResult } from "./types.js"
+export type { ConfigurableModel, ContextMessage, GenerateOptions, Model, ModelConfig, ModelContext, ModelInput, ModelMessage, ModelRequest, ModelResult, ToolCall, ToolCallMessage, ToolCallResult, ToolDefinition, ToolOptions, ToolResultMessage } from "./types.js"
 export { ModelError } from "./error.js"
 export { composeContext, createContext } from "./context.js"
 export type { ContextBuilder, ContextOptions, ContextPart, ConversationTurn } from "./context.js"

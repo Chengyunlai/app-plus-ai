@@ -1,5 +1,5 @@
-import type { ConfigurableModel, GenerateOptions, ModelConfig, ModelInput, ModelResult } from "./types.js"
-import { prepareInput } from "./input.js"
+import type { ConfigurableModel, GenerateOptions, Model, ModelConfig, ModelInput, ModelResult, ToolCallResult, ToolOptions } from "./types.js"
+import { prepareInput, readTools } from "./input.js"
 import { resolveEndpoint } from "./endpoint.js"
 import { readModelError } from "./error.js"
 import { chat } from "./adapters/chat-completions.js"
@@ -84,20 +84,25 @@ export function createModel(config: Omit<ModelConfig, keyof GenerateOptions>, se
         validateBudget(tokens, limits)
         return instance(tokens)
       },
-      generate: (input, options) => generate(input, options, defaultBudget)
+      // 未提供工具时，适配器会拒绝工具调用，因此返回值符合两种重载。
+      generate: ((input, options) => generate(input, options, defaultBudget)) as Model["generate"]
     }
   }
 
   async function generate(
     input: ModelInput,
-    options: GenerateOptions = {},
+    options: GenerateOptions & Partial<ToolOptions> = {},
     defaultBudget?: number
-  ): Promise<ModelResult> {
+  ): Promise<ModelResult | ToolCallResult> {
     const { context, maxOutputTokens = defaultBudget } = prepareInput(input, options.maxOutputTokens)
     if (maxOutputTokens !== undefined) validateBudget(maxOutputTokens, limits)
     else if (protocol === "messages") throw new Error("Messages 需要配置 maxOutputTokens")
 
-    const body = adapter.encode(context, model, maxOutputTokens)
+    const tools = readTools(options.tools)
+    const usesTools = tools !== undefined || context.messages.some(message => message.role === "tool")
+    if (usesTools && !adapter.supportsTools) throw new Error(protocol + " 协议暂不支持工具")
+
+    const body = adapter.encode(context, { model, maxOutputTokens, tools })
     const response = await send(endpoint, {
       method: "POST",
       // 避免把携带密钥的请求转发到其他地址。
@@ -112,7 +117,7 @@ export function createModel(config: Omit<ModelConfig, keyof GenerateOptions>, se
 
     if (!response.ok) throw await readModelError(response, options.signal)
     const reply = await readResponse(response)
-    const result = adapter.decode(reply)
+    const result = adapter.decode(reply, tools !== undefined)
     if (result.finishReason === "stop" && !result.text)
       throw new Error(protocol + " 响应没有文本")
     return result

@@ -15,7 +15,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test",
-    "example": "npm run build && node examples/generate.mjs && node examples/context.mjs && node examples/session.mjs"
+    "example": "npm run build && node examples/generate.mjs && node examples/context.mjs && node examples/session.mjs && node examples/errors.mjs"
   },
   "devDependencies": {
     "typescript": "5.9.3"

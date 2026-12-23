@@ -16,7 +16,7 @@ npm run example
 npm test
 ```
 
-[离线示例](examples/generate.mjs) 复用第一轮的问题和回答，打印两轮 Messages 请求和转换结果。[上下文示例](examples/context.mjs) 把选中的代码、测试输出和历史问答放进一次请求，再用新上下文追问。[会话示例](examples/session.mjs) 用同一段会话连续提问两次，对照本次请求和已经保存的问答。示例都使用固定响应，无需 API 密钥。项目尚未发布到 npm。
+[离线示例](examples/generate.mjs) 复用第一轮的问题和回答，打印两轮 Messages 请求和转换结果。[上下文示例](examples/context.mjs) 把选中的代码、测试输出和历史问答放进一次请求，再用新上下文追问。[会话示例](examples/session.mjs) 用同一段会话连续提问两次，对照本次请求和已经保存的问答。[错误示例](examples/errors.mjs) 区分可以重试的限流和需要用户处理的额度不足。示例都使用固定响应，无需 API 密钥。项目尚未发布到 npm。
 
 ## 调用模型
 
@@ -174,6 +174,27 @@ const reply = await mini.maxOutputTokens(256).generate(input)
 
 `finishReason` 为 `stop` 表示生成正常结束，为 `length` 表示达到输出上限，此时可能只有部分文本，甚至还没有正文。应用可据此决定是否重试或拆分任务。请求失败、拒答或遇到不支持的响应时，`model.generate()` 会抛出错误。
 
+## 处理请求失败
+
+服务返回非 2xx 状态码时，`model.generate()` 抛出 `ModelError`。应用可以据此决定稍后重试，还是提示用户处理。以下代码沿用前面的 `model` 和 `input`。
+
+```js
+import { ModelError } from "app-plus-ai"
+
+try {
+  await model.generate(input)
+} catch (error) {
+  if (!(error instanceof ModelError)) throw error
+  console.warn(error.status, error.code, error.retryable, error.retryAfterMs)
+}
+```
+
+- `status` 是 HTTP 状态码，`code` 是服务商的错误码，例如 `insufficient_quota`。
+- `retryable` 表示稍后重试是否可能成功。408、409、429 和 5xx 为 `true`，额度用尽时即使返回 429 也为 `false`。
+- `retryAfterMs` 是服务要求的最短等待毫秒数，来自 `Retry-After` 响应头。
+
+没有可识别的值时，`code` 和 `retryAfterMs` 为 `undefined`。App+AI 不会自动重试。服务商的错误原文可能包含用户内容，因此不会放进错误对象。网络中断、取消请求和响应格式错误不属于 `ModelError`，仍抛出其他错误。
+
 ## 接入兼容服务
 
 `protocol` 决定请求头、请求体和响应的解析方式，`endpoint` 决定请求发到哪里。省略 `endpoint` 时使用上表中的官方服务。第三方服务如果兼容 Chat Completions 的字段和 Bearer 鉴权，只需把上例的 `config` 换成下面这份配置。
@@ -191,7 +212,7 @@ const config = {
 
 ## 开发
 
-[公开接口](src/index.ts) · [请求与结果类型](src/types.ts) · [会话](src/session.ts) · [组合上下文](src/context.ts) · [输入校验](src/input.ts) · [模型初始化与生成](src/generate.ts) · [地址配置](src/endpoint.ts) · [协议适配器](src/adapters) · [测试](test/model.test.mjs)
+[公开接口](src/index.ts) · [请求与结果类型](src/types.ts) · [会话](src/session.ts) · [组合上下文](src/context.ts) · [输入校验](src/input.ts) · [模型初始化与生成](src/generate.ts) · [地址配置](src/endpoint.ts) · [请求错误](src/error.ts) · [协议适配器](src/adapters) · [测试](test/model.test.mjs)
 
 ## 许可证
 

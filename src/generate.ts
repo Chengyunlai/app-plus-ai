@@ -1,6 +1,7 @@
 import type { ConfigurableModel, GenerateOptions, ModelConfig, ModelInput, ModelResult } from "./types.js"
 import { prepareInput } from "./input.js"
 import { resolveEndpoint } from "./endpoint.js"
+import { readModelError } from "./error.js"
 import { chat } from "./adapters/chat-completions.js"
 import { responses } from "./adapters/responses.js"
 import { messages } from "./adapters/messages.js"
@@ -20,7 +21,6 @@ function validateConfig(config: ModelConfig) {
 }
 
 async function readResponse(response: Response): Promise<unknown> {
-  if (!response.ok) throw new Error("HTTP " + response.status)
   try {
     return await response.json()
   } catch (error) {
@@ -110,6 +110,7 @@ export function createModel(config: Omit<ModelConfig, keyof GenerateOptions>, se
       body: JSON.stringify(body)
     })
 
+    if (!response.ok) throw await readModelError(response, options.signal)
     const reply = await readResponse(response)
     const result = adapter.decode(reply)
     if (result.finishReason === "stop" && !result.text)
@@ -127,7 +128,7 @@ export function createModel(config: Omit<ModelConfig, keyof GenerateOptions>, se
  * @param config - 模型配置和本次生成参数。
  * @param send - 发送 HTTP 请求的函数，默认使用 fetch。
  * @returns 回答和结束原因，与 model.generate 一致。
- * @throws 配置或输入无效、请求失败、模型拒答或响应格式不受支持时抛出错误。
+ * @throws 服务返回非 2xx 状态码时抛出 ModelError。配置或输入无效、网络中断、模型拒答或响应格式不受支持时抛出其他错误。
  */
 export async function generate(
   input: ModelInput,

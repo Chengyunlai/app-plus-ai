@@ -83,7 +83,7 @@ export interface Model {
    * @param input - 一条用户消息，或包含指令、历史消息和本轮问题的上下文。
    * @param options - 本轮的输出预算和取消信号。Messages 需要在实例或请求中指定预算。
    * @returns 回答和结束原因。达到输出上限时 finishReason 为 length，正文可能不完整。
-   * @throws 输入或预算无效、请求失败、模型拒答或响应格式不受支持时抛出错误。
+   * @throws 服务返回非 2xx 状态码时抛出 ModelError。输入或预算无效、网络中断、模型拒答或响应格式不受支持时抛出其他错误。
    */
   generate(input: ModelInput, options?: GenerateOptions): Promise<ModelResult>
 }

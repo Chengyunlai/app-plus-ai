@@ -1,4 +1,5 @@
-import type { ContextMessage, ModelContext, ModelInput, ModelRequest, ToolCall, ToolCallMessage, ToolDefinition, ToolResultMessage } from "./types.js"
+import type { ContextMessage, ModelContext, ModelInput, ModelRequest, ToolCallMessage, ToolDefinition, ToolResultMessage } from "./types.js"
+import { validateToolCalls } from "./tool-calls.js"
 
 // 只转发协议字段，保留原始空白和顺序，避免把应用的本地元数据写进提示词。
 function copyMessage(message: ContextMessage, path: string): ContextMessage {
@@ -13,7 +14,7 @@ function copyMessage(message: ContextMessage, path: string): ContextMessage {
 
 function copyToolResult(message: ToolResultMessage, path: string): ToolResultMessage {
   const { toolCallId, content, isError } = message
-  if (typeof toolCallId !== "string" || !toolCallId) throw new Error(path + ".toolCallId 必须是非空字符串")
+  if (typeof toolCallId !== "string" || !toolCallId.trim()) throw new Error(path + ".toolCallId 必须是非空字符串")
   if (typeof content !== "string") throw new Error(path + ".content 必须是字符串")
   return isError ? { role: "tool", toolCallId, content, isError: true } : { role: "tool", toolCallId, content }
 }
@@ -22,13 +23,8 @@ function copyToolCalls(message: ToolCallMessage, path: string): ToolCallMessage 
   const { content, toolCalls, native } = message
   if (typeof content !== "string") throw new Error(path + ".content 必须是字符串")
   if (!Array.isArray(toolCalls) || !toolCalls.length) throw new Error(path + ".toolCalls 必须是非空数组")
-  const calls = Array.from(toolCalls, (call: ToolCall, index) => {
-    for (const field of ["id", "name", "arguments"] as const) {
-      if (typeof call?.[field] !== "string" || (field !== "arguments" && !call[field]))
-        throw new Error(`${path}.toolCalls[${index}].${field} 必须是字符串`)
-    }
-    return { id: call.id, name: call.name, arguments: call.arguments }
-  })
+  validateToolCalls(toolCalls, path + ".toolCalls")
+  const calls = toolCalls.map(({ id, name, arguments: args }) => ({ id, name, arguments: args }))
   return { role: "assistant", content, toolCalls: calls, ...(native && { native }) }
 }
 
@@ -44,10 +40,7 @@ export function copyMessages(messages: readonly ContextMessage[], field: string)
     }
     if (pending.size) throw new Error(path + " 之前缺少工具结果")
     if ("toolCalls" in copy) {
-      for (const { id } of copy.toolCalls) {
-        if (pending.has(id)) throw new Error(path + ".toolCalls 包含重复的 id")
-        pending.add(id)
-      }
+      for (const { id } of copy.toolCalls) pending.add(id)
     }
     return copy
   })

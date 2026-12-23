@@ -125,3 +125,68 @@ test("尚未支持工具的协议在发送前报错", async () => {
     assert.equal(bodies.length, 0)
   }
 })
+
+test("Chat 首轮就拒绝重复、空白的调用编号和空白的工具名", async () => {
+  const first = chatCalls[0]
+  for (const [tool_calls, pattern] of [
+    [[first, first], /重复/],
+    [[{ ...first, id: "" }], /\.id/],
+    [[{ ...first, id: " \t" }], /\.id/],
+    [[{ ...first, function: { ...first.function, name: " " } }], /\.name/],
+    [[{ ...first, type: "unknown" }], /\.type/]
+  ]) {
+    for (const finish_reason of ["tool_calls", "stop"]) {
+      const reply = { choices: [{ message: { ...chatMessage, tool_calls }, finish_reason }] }
+      await assert.rejects(create("chat", reply).model.generate(user, { tools: [tool] }), pattern)
+    }
+  }
+})
+
+test("工具历史中的编号和工具名也不能全是空白", async () => {
+  const { model, bodies } = create("chat", {})
+  for (const field of ["id", "name"]) {
+    const call = { ...calls[0], [field]: " " }
+    const message = { role: "assistant", content: "", toolCalls: [call] }
+    const messages = [user, message, { ...results[0], toolCallId: call.id }]
+    await assert.rejects(model.generate({ messages }), new RegExp("toolCalls\\[0\\]\\." + field))
+  }
+  assert.equal(bodies.length, 0)
+})
+
+test("修改工具消息后保留旧 native 会在发送前报错，移除后使用新字段", async () => {
+  const { model, bodies } = create("chat", cases[0].reply)
+  const { message } = await model.generate(user, { tools: [tool] })
+  const updated = [{ ...calls[0], id: "new-id" }, calls[1]]
+  const updatedResults = [{ ...results[0], toolCallId: "new-id" }, results[1]]
+  for (const [changes, outputs] of [
+    [{ toolCalls: updated }, updatedResults],
+    [{ toolCalls: [{ ...calls[0], name: "other" }, calls[1]] }, results],
+    [{ toolCalls: [{ ...calls[0], arguments: "{}" }, calls[1]] }, results],
+    [{ toolCalls: [...calls].reverse() }, results],
+    [{ toolCalls: [calls[0]] }, [results[0]]],
+    [{ content: "改过的正文" }, results]
+  ]) {
+    const messages = [user, { ...message, ...changes }, ...outputs]
+    await assert.rejects(model.generate({ messages }, { tools: [tool] }), /native/)
+  }
+  assert.equal(bodies.length, 1)
+  const edited = { ...message, toolCalls: updated, native: undefined }
+  await model.generate({ messages: [user, edited, ...updatedResults] }, { tools: [tool] })
+  const sent = bodies[1].messages
+  assert.equal(sent[1].tool_calls[0].id, "new-id")
+  assert.equal(sent[2].tool_call_id, "new-id")
+  assert.ok(!("reasoning_content" in sent[1]))
+})
+
+test("Chat 拒绝角色不符或缺失调用的 native，保留合法的空正文和推理字段", async () => {
+  const original = { ...chatMessage, content: null }
+  const { model, bodies } = create("chat", { choices: [{ message: original, finish_reason: "tool_calls" }] })
+  const { message } = await model.generate(user, { tools: [tool] })
+  for (const content of [null, { ...original, role: "user" }, { ...original, tool_calls: [] }]) {
+    const changed = { ...message, native: { protocol: "chat", content } }
+    await assert.rejects(model.generate({ messages: [user, changed, ...results] }), /native/)
+  }
+  await model.generate({ messages: [user, message, ...results] }, { tools: [tool] })
+  assert.equal(bodies.length, 2)
+  assert.deepEqual(bodies[1].messages[1], original)
+})

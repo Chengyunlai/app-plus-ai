@@ -189,23 +189,40 @@ const tools = [{
   }
 }]
 
+async function runStock(call) {
+  const result = { role: "tool", toolCallId: call.id }
+  if (call.name !== "get_stock") return { ...result, isError: true, content: "不支持此工具" }
+
+  let args
+  try {
+    args = JSON.parse(call.arguments)
+  } catch {
+    return { ...result, isError: true, content: "参数必须是有效的 JSON" }
+  }
+  if (typeof args?.sku !== "string" || !args.sku.trim())
+    return { ...result, isError: true, content: "请提供非空的商品编号" }
+
+  try {
+    return { ...result, content: String(await readStock(args.sku)) }
+  } catch {
+    return { ...result, isError: true, content: "库存查询失败" }
+  }
+}
+
 const messages = [{ role: "user", content: "A-1 还有货吗？" }]
 const reply = await model.generate({ messages }, { tools })
 
 if (reply.finishReason === "tool_calls") {
   messages.push(reply.message)
-  for (const call of reply.message.toolCalls) {
-    const { sku } = JSON.parse(call.arguments)
-    messages.push({ role: "tool", toolCallId: call.id, content: await readStock(sku) })
-  }
+  for (const call of reply.message.toolCalls) messages.push(await runStock(call))
   const answer = await model.generate({ messages }, { tools })
   console.log(answer.text)
 }
 ```
 
 - App+AI 只返回调用请求，不会执行工具。参数由模型生成，执行前应检查工具名和参数。
-- 每次调用都需要返回一条 `tool` 消息，执行失败时设置 `isError: true`。
-- 把 `reply.message` 原样放进下一次请求。它的 `native` 字段保存服务返回的原始内容，推理模型可能需要用它延续思考。
+- 同一条消息中的调用 ID 必须唯一且不能全为空白。SDK 在返回调用前检查这两点。每次调用都需要返回一条 `tool` 消息，执行失败时设置 `isError: true`。
+- 把 `reply.message` 原样放进下一次请求。它的 `native` 字段保存服务返回的原始内容，推理模型可能需要用它延续思考。修改正文、调用列表或更早的历史后，请移除 `native`。若保留的原始消息与当前正文或调用列表不一致，SDK 会在发送前报错。
 - 没有提供工具时，返回值和以前一样只有 `stop` 和 `length`。
 
 ## 处理请求失败

@@ -1,4 +1,5 @@
-import type { ContextMessage } from "../types.js"
+import { validateToolCalls } from "../tool-calls.js"
+import type { ContextMessage, ToolCallMessage } from "../types.js"
 import {
   type Adapter,
   createBearerHeaders,
@@ -15,12 +16,30 @@ function encodeMessage(message: ContextMessage) {
   if (message.role === "tool")
     return { role: "tool", tool_call_id: message.toolCallId, content: toolResultText(message) }
   if (!("toolCalls" in message)) return message
-  // 部分兼容服务要求带回推理字段，因此优先发送原始消息。
-  if (message.native?.protocol === "chat") return message.native.content
+  if (message.native?.protocol === "chat") return checkedNativeMessage(message, message.native.content)
   const calls = message.toolCalls.map(({ id, name, arguments: args }) => ({
     id, type: "function", function: { name, arguments: args }
   }))
   return { role: "assistant", content: message.content || null, tool_calls: calls }
+}
+
+// 只有原始消息和已校验的历史一致时，才能连同服务商的推理字段一起回传。
+function checkedNativeMessage(message: ToolCallMessage, content: unknown) {
+  const path = "native.content"
+  const raw = requireObject(content, path)
+  requireAssistantRole(raw.role, path + ".role")
+  const calls = requireObjectArray(raw.tool_calls, path + ".tool_calls")
+  const mismatch = "native 与当前工具消息不一致，请移除 native 后重试"
+  if (raw.refusal || raw.function_call != null || (raw.content ?? "") !== message.content ||
+      calls.length !== message.toolCalls.length) throw new Error(mismatch)
+
+  for (const [index, call] of calls.entries()) {
+    const original = decodeCall(call, `${path}.tool_calls[${index}]`)
+    const current = message.toolCalls[index]
+    if (!current || original.id !== current.id || original.name !== current.name ||
+        original.arguments !== current.arguments) throw new Error(mismatch)
+  }
+  return raw
 }
 
 export const chat: Adapter = {
@@ -59,6 +78,7 @@ export const chat: Adapter = {
     if (calls.length && (choice.finish_reason === "tool_calls" || choice.finish_reason === "stop")) {
       const text = message.content == null ? "" : requireString(message.content, path + ".content")
       const toolCalls = calls.map((call, index) => decodeCall(call, `${path}.tool_calls[${index}]`))
+      validateToolCalls(toolCalls, path + ".tool_calls")
       return createToolCallResult("chat", text, toolCalls, message)
     }
 
@@ -75,6 +95,7 @@ export const chat: Adapter = {
 }
 
 function decodeCall(call: Record<string, unknown>, path: string) {
+  if (call.type !== undefined && call.type !== "function") throw new Error(path + ".type 仅支持 function")
   const target = requireObject(call.function, path + ".function")
   return {
     id: requireString(call.id, path + ".id"),
